@@ -1,0 +1,6 @@
+{
+  "name": "Redator Oficial de Atas - Câmara Municipal",
+  "description": "Sistema oficial de apoio à confecção, inteligência e redação legislativa de Atas de Sessões Ordinárias e Extraordinárias da Câmara Municipal com IA Gemini.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
