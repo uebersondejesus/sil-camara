@@ -15,7 +15,13 @@ import {
   Clock, 
   Layers, 
   BookOpen,
-  Scale
+  Scale,
+  FileSpreadsheet,
+  Upload,
+  Smartphone,
+  Vote,
+  ShieldCheck,
+  UserCheck
 } from 'lucide-react';
 import { TabType } from './Header';
 import { DocumentProtocol, LegislativeProcess, AtaDraft, Councillor } from '../types';
@@ -28,21 +34,29 @@ interface DashboardPanelProps {
   library: AtaDraft[];
   councillors: Councillor[];
   chamberName: string;
+  onOpenImporter?: () => void;
 }
 
 export const DashboardPanel: React.FC<DashboardPanelProps> = ({
   onNavigate,
-  protocols,
-  processes,
-  library,
-  councillors,
-  chamberName,
+  protocols = [],
+  processes = [],
+  library = [],
+  councillors = [],
+  chamberName = 'Câmara Municipal de Itapuranga',
+  onOpenImporter
 }) => {
-  const protocolCount = protocols.length;
-  const processCount = processes.length;
-  const inCommissionCount = processes.filter(p => p.status === 'em_comissao').length;
-  const readyForPautaCount = processes.filter(p => p.status === 'pronto_para_pauta').length;
-  const ataCount = library.length;
+  const safeProtocols = Array.isArray(protocols) ? protocols : [];
+  const safeProcesses = Array.isArray(processes) ? processes : [];
+  const safeLibrary = Array.isArray(library) ? library : [];
+  const safeCouncillors = Array.isArray(councillors) ? councillors : [];
+
+  const protocolCount = safeProtocols.length;
+  const processCount = safeProcesses.length;
+  const inCommissionCount = safeProcesses.filter(p => p && p.status === 'em_comissao').length;
+  const readyForPautaCount = safeProcesses.filter(p => p && p.status === 'pronto_para_pauta').length;
+  const ataCount = safeLibrary.length;
+  const councillorCount = safeCouncillors.length;
 
   const modules = [
     {
@@ -72,7 +86,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
       actionText: 'Acessar Autuação',
     },
     {
-      id: 'generator' as TabType,
+      id: 'pauta' as TabType,
       title: 'Módulo Pauta da Sessão',
       subtitle: 'Organização do Expediente e Ordem do Dia',
       description: 'Monte a pauta da próxima Sessão Ordinária ou Extraordinária, selecione proposições autuadas e estruture o Pequeno e Grande Expediente.',
@@ -85,7 +99,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
       actionText: 'Montar Pauta da Sessão',
     },
     {
-      id: 'process' as TabType,
+      id: 'commissions' as TabType,
       title: 'Comissões Permanentes',
       subtitle: 'Distribuição, Parecer de Comissões e Relatorias',
       description: 'Gerencie a CCJR, Comissão de Finanças e demais órgãos técnicos. Acompanhe relatórios, votações internas e emissão de pareceres regimentais.',
@@ -98,17 +112,59 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
       actionText: 'Gerenciar Comissões',
     },
     {
-      id: 'editor' as TabType,
+      id: 'plenary' as TabType,
       title: 'Módulo Sessão Plenária',
-      subtitle: 'Acompanhamento do Plenário e Registro dos Trabalhos',
-      description: 'Acompanhe as votações em tempo real, presenciais e relatorias, visualize a ata em edição contínua com formatação jurídica perfeita.',
+      subtitle: 'Agendamento, Quórum, Votação e Ata da Sessão',
+      description: 'Gerencie a sessão em tempo real: presença, quorum, votação da ata anterior, pequeno e grande expediente, pauta e emissão da ata.',
       icon: Layers,
       color: 'indigo',
       bgGradient: 'from-indigo-50 to-indigo-100/50',
       borderColor: 'border-indigo-200',
       iconColor: 'text-indigo-700',
-      badge: 'Visualizador & Editor Ativo',
-      actionText: 'Abrir Painel da Sessão',
+      badge: 'Painel do Plenário ao Vivo',
+      actionText: 'Iniciar / Acessar Sessão',
+    },
+    {
+      id: 'voting_cube' as TabType,
+      title: 'Cubo de Votação (Todas as Sessões)',
+      subtitle: 'Extração e Exportação de Quadros Nominais por Matéria',
+      description: 'Painel analítico multidimensional com todas as matérias discutidas e votadas em qualquer sessão. Baixe o PDF individual de cada matéria ou exporte o caderno e mapa consolidado.',
+      icon: Layers,
+      color: 'blue',
+      bgGradient: 'from-blue-50 to-indigo-100/60',
+      borderColor: 'border-blue-300',
+      iconColor: 'text-blue-700',
+      badge: 'Quadros Oficiais em PDF',
+      actionText: 'Acessar Cubo de Votação',
+      highlight: true
+    },
+    {
+      id: 'mobile_terminal' as TabType,
+      title: 'Terminal Móvel Android (App Vereador)',
+      subtitle: 'Votação Eletrônica, Presença com Biometria & Tribuna',
+      description: 'Terminal parlamentar móvel para smartphone Android e tablet de bancada: votação nominal com PIN/Biometria, pedido de fala regimental e acompanhamento da pauta.',
+      icon: Smartphone,
+      color: 'emerald',
+      bgGradient: 'from-emerald-50 to-emerald-100/60',
+      borderColor: 'border-emerald-300',
+      iconColor: 'text-emerald-700',
+      badge: 'App Android / PWA Móvel',
+      actionText: 'Abrir Terminal Android',
+      highlight: true
+    },
+    {
+      id: 'mesa_election' as TabType,
+      title: 'Eleição da Mesa Diretora',
+      subtitle: 'Chapas, Presença & Votação Aberta Nominal',
+      description: 'Procedimento regimental com verificação prévia de presença, inelegibilidade de ausentes, proibição de recondução ao mesmo cargo, chamada nominal A-Z e termo em PDF.',
+      icon: Vote,
+      color: 'amber',
+      bgGradient: 'from-amber-50 to-amber-100/60',
+      borderColor: 'border-amber-300',
+      iconColor: 'text-amber-700',
+      badge: 'Regimento Interno',
+      actionText: 'Acessar Eleição da Mesa',
+      highlight: false
     },
     {
       id: 'generator' as TabType,
@@ -155,8 +211,12 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
           </div>
 
           {/* Official Chamber Coat of Arms Badge */}
-          <div className="shrink-0 p-3 bg-white/10 rounded-2xl border border-white/20 shadow-xl backdrop-blur-md self-center md:self-auto">
+          <div className="shrink-0 p-3.5 bg-white/95 rounded-2xl border border-white shadow-2xl backdrop-blur-md self-center md:self-auto flex flex-col items-center justify-center gap-1.5 min-w-[130px]">
             <ItapurangaLogo className="w-24 h-24 sm:w-28 sm:h-28" />
+            <span className="text-[10px] font-black uppercase tracking-wider text-slate-800 text-center leading-tight">
+              Câmara Municipal<br />
+              <span className="text-blue-700 font-extrabold">Itapuranga - GO</span>
+            </span>
           </div>
         </div>
 
@@ -183,6 +243,38 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Excel Import Callout Banner */}
+      {onOpenImporter && (
+        <div className="bg-gradient-to-r from-emerald-900 via-slate-900 to-emerald-950 border border-emerald-600/40 rounded-2xl p-6 text-white shadow-lg flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+          <div className="flex items-center gap-4">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center text-emerald-400 shrink-0">
+              <FileSpreadsheet className="w-8 h-8" />
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <h3 className="text-lg font-black uppercase text-white tracking-wide">
+                  Importação em Lote via Planilha Excel / CSV
+                </h3>
+                <span className="px-2.5 py-0.5 bg-emerald-500/30 text-emerald-300 border border-emerald-400/30 rounded text-[10px] font-black uppercase">
+                  Rápido & Automatizado
+                </span>
+              </div>
+              <p className="text-xs sm:text-sm text-slate-300 max-w-2xl font-medium">
+                Carregue arquivos do Excel (<strong>.xlsx, .xls</strong>) ou <strong>CSV</strong> contendo múltiplos Projetos de Lei, Requerimentos, Moções e Indicações para autuação e protocolo em segundos.
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={onOpenImporter}
+            className="px-6 py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm uppercase rounded-xl transition-all shadow-md hover:shadow-xl flex items-center gap-2.5 shrink-0 cursor-pointer"
+          >
+            <Upload className="w-4.5 h-4.5 text-slate-950" />
+            IMPORTAR ARQUIVO EXCEL
+          </button>
+        </div>
+      )}
 
       {/* Primary Modules Grid */}
       <div>
@@ -257,7 +349,23 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
           Módulos Auxiliares e Registros Institucionais
         </h2>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-5">
+          <button
+            onClick={() => onNavigate('attendance')}
+            className="p-5 bg-gradient-to-br from-emerald-50 to-teal-50/60 border border-emerald-300/80 rounded-2xl hover:border-emerald-400 hover:shadow-lg transition-all text-left flex items-start gap-4 group cursor-pointer ring-1 ring-emerald-500/20"
+          >
+            <div className="p-3 rounded-xl bg-emerald-100 text-emerald-800 group-hover:bg-emerald-200 transition-colors">
+              <UserCheck className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="flex items-center gap-1.5">
+                <h4 className="text-sm font-extrabold text-slate-900 group-hover:text-emerald-700">Listas de Presença</h4>
+                <span className="px-1.5 py-0.2 bg-emerald-600 text-white rounded text-[10px] font-black">2025/2026</span>
+              </div>
+              <p className="text-xs text-slate-600 mt-1">83 Sessões Oficiais do Portal da Transparência</p>
+            </div>
+          </button>
+
           <button
             onClick={() => onNavigate('councillors')}
             className="p-5 bg-white border border-slate-200/90 rounded-2xl hover:border-slate-300 hover:shadow-lg transition-all text-left flex items-start gap-4 group cursor-pointer"
@@ -267,7 +375,7 @@ export const DashboardPanel: React.FC<DashboardPanelProps> = ({
             </div>
             <div>
               <h4 className="text-sm font-extrabold text-slate-900 group-hover:text-blue-600">Vereadores</h4>
-              <p className="text-xs text-slate-500 mt-1">{councillors.length} Parlamentares Cadastrados</p>
+              <p className="text-xs text-slate-500 mt-1">{councillorCount} Parlamentares Cadastrados</p>
             </div>
           </button>
 

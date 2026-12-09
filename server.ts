@@ -1,6 +1,7 @@
 import express from "express";
+import http from "http";
 import path from "path";
-import { createServer as createViteServer } from "vite";
+import fs from "fs";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
 
@@ -32,6 +33,59 @@ function getGeminiClient() {
 // Health check endpoint
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", service: "Redator Oficial de Atas Legislativas" });
+});
+
+// Endpoint to upload and persist a new PNG logo on the server
+app.post("/api/logo/upload", (req, res) => {
+  try {
+    const { dataBase64 } = req.body;
+    if (!dataBase64) {
+      return res.status(400).json({ error: "Campo dataBase64 é obrigatório." });
+    }
+
+    const matches = dataBase64.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
+    const base64Data = matches ? matches[2] : dataBase64;
+    const buffer = Buffer.from(base64Data, "base64");
+
+    const publicPng = path.join(process.cwd(), "public", "itapuranga.png");
+    const publicPngPng = path.join(process.cwd(), "public", "itapuranga.png.png");
+
+    fs.writeFileSync(publicPng, buffer);
+    fs.writeFileSync(publicPngPng, buffer);
+
+    return res.json({ 
+      success: true, 
+      message: "Logotipo atualizado com sucesso no servidor.",
+      path: "/itapuranga.png"
+    });
+  } catch (err: any) {
+    console.error("Erro ao salvar logotipo no servidor:", err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Endpoint to reset logo back to default
+app.post("/api/logo/reset", (_req, res) => {
+  try {
+    const defaultPng = path.join(process.cwd(), "public", "itapuranga_default.png");
+    const publicPng = path.join(process.cwd(), "public", "itapuranga.png");
+    const publicPngPng = path.join(process.cwd(), "public", "itapuranga.png.png");
+
+    if (fs.existsSync(defaultPng)) {
+      const defaultBuffer = fs.readFileSync(defaultPng);
+      fs.writeFileSync(publicPng, defaultBuffer);
+      fs.writeFileSync(publicPngPng, defaultBuffer);
+    }
+
+    return res.json({ 
+      success: true, 
+      message: "Logotipo padrão restaurado com sucesso no servidor.",
+      path: "/itapuranga.png"
+    });
+  } catch (err: any) {
+    console.error("Erro ao restaurar logotipo padrão:", err);
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 // Helper function to safely parse potentially truncated JSON responses from Gemini
@@ -147,13 +201,13 @@ app.post("/api/parse-pauta", async (req, res) => {
 Sua função é analisar o texto completo de uma Pauta / Expediente de Sessão Plenária e extrair DUAS listas de itens estruturados em JSON:
 
 1. PEQUENO EXPEDIENTE (pequenoExpedienteItems):
-Matérias, ofícios do Poder Executivo, relatórios de comissões, convites, indicações, requerimentos sem votação e correspondências apresentadas para leitura e encaminhamento às comissões.
+Matérias, ofícios do Poder Executivo, relatórios de comissões, convites, indicações, requerimentos sem votação e correspondências apresentadas para leitura no plenário.
 Campos de cada item do Pequeno Expediente:
 - "type": Tipo exato da matéria. Escolha entre: "Projeto de Lei", "Projeto de Lei Complementar", "Projeto de Decreto Legislativo", "Projeto de Resolução", "Proposta de Emenda à Lei Orgânica", "Requerimento", "Moção", "Indicação", "Ofício", "Ofício do Executivo", "Correspondência", "Relatório", "Parecer", "Parecer de Comissão", "Veto", "Prestação de Contas", "Pedido de Informação", "Substitutivo", "Outro"
 - "number": número ou identificação da matéria com ano (ex: "Ofício nº 085/2026", "PL nº 019/2026", "Req. nº 043/2026")
 - "author": nome do autor ou órgão emissor (ex: "Gabinete do Prefeito Municipal", "Vereador Alexandre Neto", "Secretaria de Finanças")
 - "summary": ementa ou resumo claro e completo do assunto
-- "destination": destino ou encaminhamento (ex: "Lido no Expediente e encaminhado à Comissão de Constituição, Justiça e Redação", "Lido e arquivado")
+- "destination": destino ou despacho de leitura (ex: "Lido no Plenário", "Lido no Expediente", "Lido e arquivado")
 - "notes": observações adicionais informadas na pauta
 
 2. ORDEM DO DIA (extractedItems):
@@ -228,7 +282,9 @@ Campos de cada item da Ordem do Dia:
       number: item.number || `Ofício nº ${idx + 1}/2026`,
       author: item.author || "Poder Executivo",
       summary: item.summary || "Sem síntese informada",
-      destination: item.destination || "Lido no Expediente e encaminhado às Comissões Permanentes.",
+      destination: item.destination
+        ? item.destination.replace(/\s*e\s+encaminhado\s+(às|as|para\s+as|para)\s+comiss[õo]es(\s+permanentes)?\.?/gi, "").replace(/\.\./g, ".").trim() || "Lido no Expediente."
+        : "Lido no Expediente.",
       notes: item.notes || "",
     }));
 
@@ -308,7 +364,7 @@ DIRETRIZES FUNDAMENTAIS DE REDAÇÃO LEGISLATIVA:
 1. Mantenha tom estritamente formal, jurídico, solene e legislativo.
 2. Siga rigorosamente a estrutura do MODELO DE ATA fornecido de referência.
 3. No PEQUENO EXPEDIENTE:
-   - Registre obrigatoriamente a apresentação das matérias lidas no expediente (Ofícios do Executivo, Projetos de Lei e Requerimentos apresentados para leitura e posterior envio às Comissões Permanentes).
+   - Registre obrigatoriamente a apresentação das matérias lidas no expediente (Ofícios do Executivo, Projetos de Lei e Requerimentos apresentados para leitura no plenário).
 4. Para cada item da PAUTA/ORDEM DO DIA:
    - Verifique o resultado da votação (Aprovado, Rejeitado, Pedido de Vista, Retirado, etc.).
    - Registre obrigatoriamente a autoria, ementa, tipo de votação (unanimidade ou maioria) e votos contrários e abstenções nominais, se houver.
@@ -617,13 +673,20 @@ Faça uma transcrição estruturada e síntese dos pontos principais:
 });
 
 async function startServer() {
+  const httpServer = http.createServer(app);
+  let viteServer: Awaited<ReturnType<typeof import("vite").createServer>> | null = null;
+
   // Vite middleware for development mode
   if (process.env.NODE_ENV !== "production") {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
+    const { createServer: createViteServer } = await import("vite");
+    viteServer = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === "true" ? false : { server: httpServer },
+      },
       appType: "spa",
     });
-    app.use(vite.middlewares);
+    app.use(viteServer.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
@@ -632,9 +695,25 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`[Redator Oficial Atas] Server listening on http://0.0.0.0:${PORT}`);
   });
+
+  const shutdown = async () => {
+    try {
+      if (viteServer) {
+        await viteServer.close();
+      }
+    } finally {
+      httpServer.close(() => process.exit(0));
+    }
+  };
+
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error("[Redator Oficial Atas] Failed to start server:", err);
+  process.exit(1);
+});

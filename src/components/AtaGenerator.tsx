@@ -23,11 +23,20 @@ import {
   Save,
   ChevronDown,
   ChevronUp,
-  Pencil
+  Pencil,
+  FileSpreadsheet,
+  Building2,
+  Send,
+  Ban
 } from 'lucide-react';
 import { SessionInfo, Councillor, AgendaItem, PequenoExpedienteItem, VotingResult, VotingType, LegislativeProcess, DocumentProtocol } from '../types';
 import { DEFAULT_SESSION_INFO, DEFAULT_COUNCILLORS, DEFAULT_SAMPLE_AGENDA, DEFAULT_SAMPLE_PEQUENO_EXPEDIENTE, DEFAULT_SAMPLE_TRANSCRIPT, DEFAULT_TEMPLATE_MODEL } from '../data/defaults';
 import { AudioRecorder } from './AudioRecorder';
+import { SessionDataToGenerateAta } from '../utils/sessionToGenerator';
+import { PlenarySession } from '../data/plenaryData';
+import { cleanPequenoExpedienteDestination } from '../utils/sanitizeAgenda';
+import { getCouncillorPhotoUrl } from '../utils/councillorPhotos';
+import { formatProcessNumberDisplay } from '../utils/legislativeNumbering';
 
 const PROPOSITION_TYPES = [
   'Projeto de Lei',
@@ -78,6 +87,11 @@ interface AtaGeneratorProps {
   referenceTemplate: string;
   processes?: LegislativeProcess[];
   protocols?: DocumentProtocol[];
+  onOpenImporter?: () => void;
+  initialSessionData?: SessionDataToGenerateAta | null;
+  availableSessions?: PlenarySession[];
+  onSelectSessionToLoad?: (session: PlenarySession) => void;
+  onClearInitialSessionData?: () => void;
 }
 
 export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
@@ -85,32 +99,120 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
   onGenerateSuccess,
   referenceTemplate,
   processes = [],
-  protocols = []
+  protocols = [],
+  onOpenImporter,
+  initialSessionData,
+  availableSessions = [],
+  onSelectSessionToLoad,
+  onClearInitialSessionData
 }) => {
-  const [sessionInfo, setSessionInfo] = useState<SessionInfo>(DEFAULT_SESSION_INFO);
-  const [councillors, setCouncillors] = useState<Councillor[]>(
-    initialCouncillors.length > 0 ? initialCouncillors : DEFAULT_COUNCILLORS
-  );
-  const [agendaItems, setAgendaItems] = useState<AgendaItem[]>(DEFAULT_SAMPLE_AGENDA);
-  const [transcriptNotes, setTranscriptNotes] = useState<string>(DEFAULT_SAMPLE_TRANSCRIPT);
+  const [sessionInfo, setSessionInfo] = useState<SessionInfo>(() => {
+    return initialSessionData?.sessionInfo || DEFAULT_SESSION_INFO;
+  });
+  const [councillors, setCouncillors] = useState<Councillor[]>(() => {
+    if (initialSessionData?.councillors && initialSessionData.councillors.length > 0) {
+      return initialSessionData.councillors;
+    }
+    return initialCouncillors.length > 0 ? initialCouncillors : DEFAULT_COUNCILLORS;
+  });
+  const [agendaItems, setAgendaItems] = useState<AgendaItem[]>(() => {
+    if (initialSessionData) {
+      return Array.isArray(initialSessionData.agendaItems) ? initialSessionData.agendaItems : [];
+    }
+    return DEFAULT_SAMPLE_AGENDA;
+  });
+  const [transcriptNotes, setTranscriptNotes] = useState<string>(() => {
+    return initialSessionData?.transcriptNotes || DEFAULT_SAMPLE_TRANSCRIPT;
+  });
   
   // Audio & Video state
   const [audioBase64, setAudioBase64] = useState<string | null>(null);
   const [audioMimeType, setAudioMimeType] = useState<string | null>(null);
   const [audioFileName, setAudioFileName] = useState<string | undefined>(undefined);
-  const [youtubeUrl, setYoutubeUrl] = useState<string>('');
+  const [youtubeUrl, setYoutubeUrl] = useState<string>(() => {
+    return initialSessionData?.youtubeUrl || '';
+  });
 
   // Word Document state
   const [wordDocName, setWordDocName] = useState<string | null>(null);
   const [isReadingDocx, setIsReadingDocx] = useState<boolean>(false);
 
   // Pequeno Expediente State
-  const [pequenoExpedienteItems, setPequenoExpedienteItems] = useState<PequenoExpedienteItem[]>(
-    DEFAULT_SAMPLE_PEQUENO_EXPEDIENTE
-  );
-  const [pequenoExpedienteNotes, setPequenoExpedienteNotes] = useState<string>(
-    'Leitura das correspondências e ofícios recebidos do Poder Executivo Municipal; Apresentação dos Projetos de Lei e Requerimentos protocolados para leitura no Expediente e posterior encaminhamento às Comissões Permanentes da Casa.'
-  );
+  const [pequenoExpedienteItems, setPequenoExpedienteItems] = useState<PequenoExpedienteItem[]>(() => {
+    if (initialSessionData) {
+      return Array.isArray(initialSessionData.pequenoExpedienteItems) ? initialSessionData.pequenoExpedienteItems : [];
+    }
+    return DEFAULT_SAMPLE_PEQUENO_EXPEDIENTE;
+  });
+  const [pequenoExpedienteNotes, setPequenoExpedienteNotes] = useState<string>(() => {
+    return initialSessionData?.pequenoExpedienteNotes ||
+      'Leitura das correspondências e ofícios recebidos do Poder Executivo Municipal; Apresentação dos Projetos de Lei e Requerimentos protocolados para leitura no Expediente.';
+  });
+
+  // Loaded Session Banner state
+  const [loadedSessionTitle, setLoadedSessionTitle] = useState<string | null>(() => {
+    return initialSessionData?.sessionTitle || null;
+  });
+  const [loadedSessionStats, setLoadedSessionStats] = useState<{
+    presentCount: number;
+    absentCount: number;
+    peqCount: number;
+    agendaCount: number;
+    hasYoutube: boolean;
+    date: string;
+  } | null>(() => {
+    if (!initialSessionData) return null;
+    return {
+      presentCount: initialSessionData.presentCount,
+      absentCount: initialSessionData.absentCount,
+      peqCount: initialSessionData.pequenoExpedienteItems?.length || 0,
+      agendaCount: initialSessionData.agendaItems?.length || 0,
+      hasYoutube: Boolean(initialSessionData.youtubeUrl),
+      date: initialSessionData.sessionInfo.date,
+    };
+  });
+
+  // Synchronize with external incoming session selection
+  useEffect(() => {
+    if (initialSessionData) {
+      setSessionInfo(initialSessionData.sessionInfo);
+      if (initialSessionData.councillors && initialSessionData.councillors.length > 0) {
+        setCouncillors(initialSessionData.councillors);
+      }
+      setPequenoExpedienteItems(initialSessionData.pequenoExpedienteItems || []);
+      setAgendaItems(initialSessionData.agendaItems || []);
+      setYoutubeUrl(initialSessionData.youtubeUrl || '');
+      setTranscriptNotes(initialSessionData.transcriptNotes || '');
+      setPequenoExpedienteNotes(initialSessionData.pequenoExpedienteNotes || '');
+      setLoadedSessionTitle(initialSessionData.sessionTitle);
+      setLoadedSessionStats({
+        presentCount: initialSessionData.presentCount,
+        absentCount: initialSessionData.absentCount,
+        peqCount: initialSessionData.pequenoExpedienteItems?.length || 0,
+        agendaCount: initialSessionData.agendaItems?.length || 0,
+        hasYoutube: Boolean(initialSessionData.youtubeUrl),
+        date: initialSessionData.sessionInfo.date,
+      });
+      setErrorMsg(null);
+    }
+  }, [initialSessionData]);
+
+  const handleSelectSessionDirectly = (sessionId: string) => {
+    if (!sessionId || !availableSessions) return;
+    const found = availableSessions.find(s => s.id === sessionId);
+    if (found && onSelectSessionToLoad) {
+      onSelectSessionToLoad(found);
+    }
+  };
+
+  const handleResetToSample = () => {
+    setLoadedSessionTitle(null);
+    setLoadedSessionStats(null);
+    if (onClearInitialSessionData) {
+      onClearInitialSessionData();
+    }
+    loadSampleData();
+  };
 
   // Manual forms open/close state (hidden by default)
   const [showPeqManualForm, setShowPeqManualForm] = useState<boolean>(false);
@@ -128,7 +230,14 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
   const handleSaveEditPeqItem = () => {
     if (!editingPeqItemData) return;
     setPequenoExpedienteItems((prev) =>
-      prev.map((item) => (item.id === editingPeqItemData.id ? editingPeqItemData : item))
+      prev.map((item) =>
+        item.id === editingPeqItemData.id
+          ? {
+              ...editingPeqItemData,
+              destination: cleanPequenoExpedienteDestination(editingPeqItemData.destination)
+            }
+          : item
+      )
     );
     setEditingPeqItemId(null);
     setEditingPeqItemData(null);
@@ -151,7 +260,7 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
         author: p.author,
         summary: p.summary,
         votingType: 'maioria_simples' as VotingType,
-        notes: `Processo Autuado nº ${p.processNumber}. Comissão: ${p.commission || 'Mesa Diretora'}. Relator: ${p.rapporteur || 'N/A'}.`,
+        notes: `Processo Autuado nº (${formatProcessNumberDisplay(p.processNumber, p)}). Comissão: ${p.commission || 'Mesa Diretora'}. Relator: ${p.rapporteur || 'N/A'}.`,
         result: 'aprovado' as VotingResult
       }));
 
@@ -199,7 +308,7 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
     number: '',
     author: '',
     summary: '',
-    destination: 'Lido no Expediente e encaminhado às Comissões Permanentes',
+    destination: 'Lido no Expediente',
   });
 
   const handleAddPeqItem = () => {
@@ -207,6 +316,7 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
     const itemToAdd: PequenoExpedienteItem = {
       id: `peq_${Date.now()}`,
       ...newPeqItem,
+      destination: cleanPequenoExpedienteDestination(newPeqItem.destination) || 'Lido no Expediente',
     };
     setPequenoExpedienteItems((prev) => [...prev, itemToAdd]);
     setNewPeqItem({
@@ -214,7 +324,7 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
       number: '',
       author: '',
       summary: '',
-      destination: 'Lido no Expediente e encaminhado às Comissões Permanentes',
+      destination: 'Lido no Expediente',
     });
   };
 
@@ -426,11 +536,13 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
       onGenerateSuccess({
         sessionInfo,
         councillors,
+        pequenoExpedienteItems,
         agendaItems: data.processedAgendaItems || agendaItems,
         speeches: data.processedSpeeches || [],
         fullAtaText: data.fullAtaText,
         templateModelUsed: referenceTemplate || DEFAULT_TEMPLATE_MODEL,
         auditNotes: data.auditNotes || [],
+        youtubeUrl: youtubeUrl || undefined,
       });
     } catch (err: any) {
       console.error('Erro na geração da Ata:', err);
@@ -451,26 +563,129 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
               <Sparkles className="w-4 h-4 text-blue-400" />
             </div>
             <h2 className="text-sm font-bold uppercase tracking-wider text-white font-sans">
-              Assistente de Redação de Ata Plenária
+              Assistente de Redação de Ata Plenária com IA
             </h2>
           </div>
           <p className="text-xs text-slate-300 max-w-2xl">
-            Preencha os dados da Sessão, marque as presenças dos vereadores e anexe a pauta e o áudio. 
+            Preencha ou selecione os dados da Sessão, confira as presenças dos vereadores, matérias do Pequeno Expediente e Ordem do Dia. 
             A IA Gemini compõe a Ata Oficial respeitando 100% o Regimento Interno e o Modelo Padrão da Câmara.
           </p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <button
-            onClick={loadSampleData}
+            onClick={handleResetToSample}
             className="flex items-center gap-2 px-3 py-2 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 rounded text-xs font-bold transition-all cursor-pointer shadow-sm"
-            title="Carregar Pauta e Áudio Exemplo para testar"
+            title="Carregar Pauta e Áudio Exemplo padrão"
           >
             <RotateCcw className="w-3.5 h-3.5 text-blue-400" />
-            Carregar Exemplo Pleno
+            Exemplo Padrão
           </button>
         </div>
       </div>
+
+      {/* Sessão Vinculada para Geração de Ata */}
+      {loadedSessionTitle && loadedSessionStats && (
+        <div className="bg-gradient-to-r from-emerald-950 via-slate-900 to-emerald-950 border-2 border-emerald-500/70 rounded-xl p-5 text-white shadow-lg space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-3 py-1 bg-emerald-500/30 text-emerald-300 border border-emerald-400/40 rounded-full font-black text-xs uppercase tracking-wider flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                Sessão Carregada no Gerador
+              </span>
+              <span className="text-xs text-slate-300 font-mono">
+                Data Oficial: <strong>{loadedSessionStats.date}</strong> às {sessionInfo.startTime || '19:00'}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={handleGenerate}
+                disabled={isLoading}
+                className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs rounded-xl shadow-md transition-all cursor-pointer flex items-center gap-1.5"
+              >
+                <Sparkles className="w-4 h-4 text-slate-950" />
+                GERAR MINUTA DA ATA COM IA
+              </button>
+              <button
+                onClick={handleResetToSample}
+                className="px-2.5 py-2 bg-white/10 hover:bg-white/20 text-slate-300 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                title="Desvincular e retornar ao modelo de exemplo"
+              >
+                Limpar
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <h3 className="text-lg font-black text-white">
+              {loadedSessionTitle}
+            </h3>
+            <p className="text-xs text-slate-300 mt-1">
+              Todas as informações regimentais desta sessão foram integradas automaticamente:
+            </p>
+          </div>
+
+          {/* Grid de indicadores da sessão importada */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-xs">
+            <div className="bg-white/5 border border-white/10 rounded-lg p-2.5">
+              <span className="text-slate-400 text-[11px] block">Pequeno Expediente</span>
+              <strong className="text-white text-sm font-black">{loadedSessionStats.peqCount} matérias</strong>
+            </div>
+            <div className="bg-white/5 border border-white/10 rounded-lg p-2.5">
+              <span className="text-slate-400 text-[11px] block">Ordem do Dia (Votações)</span>
+              <strong className="text-emerald-400 text-sm font-black">{loadedSessionStats.agendaCount} matérias</strong>
+            </div>
+            <div className="bg-white/5 border border-white/10 rounded-lg p-2.5">
+              <span className="text-slate-400 text-[11px] block">Quórum Oficial</span>
+              <strong className="text-blue-300 text-sm font-black">{loadedSessionStats.presentCount} presentes</strong>{' '}
+              <span className="text-slate-400">({loadedSessionStats.absentCount} ausentes)</span>
+            </div>
+            <div className="bg-white/5 border border-white/10 rounded-lg p-2.5">
+              <span className="text-slate-400 text-[11px] block">Transmissão YouTube</span>
+              {loadedSessionStats.hasYoutube ? (
+                <a 
+                  href={youtubeUrl} 
+                  target="_blank" 
+                  rel="noreferrer" 
+                  className="text-rose-400 hover:underline font-black text-xs flex items-center gap-1 mt-0.5"
+                >
+                  <Video className="w-3.5 h-3.5" /> Assistir Vídeo
+                </a>
+              ) : (
+                <span className="text-slate-400 text-xs font-medium">Não vinculada</span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Barra seletora de sessão rápida */}
+      {availableSessions && availableSessions.length > 0 && (
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2">
+            <Building2 className="w-4 h-4 text-slate-700 shrink-0" />
+            <span className="text-xs font-black text-slate-800 uppercase tracking-wide">
+              Importar Sessão Oficial ({availableSessions.length} sessões catalogadas):
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 flex-1 max-w-xl">
+            <select
+              onChange={(e) => handleSelectSessionDirectly(e.target.value)}
+              value={sessionInfo.sessionNumber && sessionInfo.date ? (availableSessions.find(s => s.sessionInfo.sessionNumber === sessionInfo.sessionNumber && s.sessionInfo.date === sessionInfo.date)?.id || '') : ''}
+              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold text-slate-900 shadow-2xs focus:ring-2 focus:ring-blue-600 outline-none"
+            >
+              <option value="">-- Selecione uma sessão para preencher automaticamente o Gerador --</option>
+              {availableSessions.map(sess => (
+                <option key={sess.id} value={sess.id}>
+                  {sess.sessionInfo.sessionNumber} Sessão {sess.sessionInfo.sessionType || 'Ordinária'} ({sess.sessionInfo.date}) • {sess.agendaItems.length} votações, {sess.pequenoExpedienteItems.length} no Pequeno Exp.
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="p-3 bg-red-50 border border-red-200 rounded text-red-700 text-xs flex items-center gap-2">
@@ -491,29 +706,29 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
               </h3>
             </div>
 
-            <div className="space-y-3 text-xs">
+            <div className="space-y-4 text-sm font-semibold">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Nome da Câmara Municipal
                 </label>
                 <input
                   type="text"
                   value={sessionInfo.chamberName}
                   onChange={(e) => setSessionInfo({ ...sessionInfo, chamberName: e.target.value })}
-                  className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-slate-900 focus:border-blue-600 focus:ring-1 focus:ring-blue-600 outline-none"
+                  className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 font-bold focus:border-blue-600 focus:ring-1 focus:ring-blue-600 outline-none"
                   placeholder="Ex: Câmara Municipal de Itapuranga"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                     Tipo de Sessão
                   </label>
                   <select
                     value={sessionInfo.sessionType}
                     onChange={(e) => setSessionInfo({ ...sessionInfo, sessionType: e.target.value as any })}
-                    className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-slate-900 focus:border-blue-600 outline-none"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 font-bold focus:border-blue-600 outline-none"
                   >
                     <option value="ordinaria">Sessão Ordinária</option>
                     <option value="extraordinaria">Sessão Extraordinária</option>
@@ -523,107 +738,107 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                     Número da Sessão
                   </label>
                   <input
                     type="text"
                     value={sessionInfo.sessionNumber}
                     onChange={(e) => setSessionInfo({ ...sessionInfo, sessionNumber: e.target.value })}
-                    className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-slate-900 focus:border-blue-600 outline-none"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 font-bold focus:border-blue-600 outline-none"
                     placeholder="Ex: 14ª"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                     Legislatura
                   </label>
                   <input
                     type="text"
                     value={sessionInfo.legislature}
                     onChange={(e) => setSessionInfo({ ...sessionInfo, legislature: e.target.value })}
-                    className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-slate-900 focus:border-blue-600 outline-none"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 font-bold focus:border-blue-600 outline-none"
                     placeholder="Ex: 19ª Legislatura"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                     Data
                   </label>
                   <input
                     type="text"
                     value={sessionInfo.date}
                     onChange={(e) => setSessionInfo({ ...sessionInfo, date: e.target.value })}
-                    className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-slate-900 focus:border-blue-600 outline-none"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 font-bold focus:border-blue-600 outline-none"
                     placeholder="DD/MM/AAAA"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                     Início
                   </label>
                   <input
                     type="text"
                     value={sessionInfo.startTime}
                     onChange={(e) => setSessionInfo({ ...sessionInfo, startTime: e.target.value })}
-                    className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-slate-900 focus:border-blue-600 outline-none"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 font-bold focus:border-blue-600 outline-none"
                     placeholder="19:00"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                     Término
                   </label>
                   <input
                     type="text"
                     value={sessionInfo.endTime}
                     onChange={(e) => setSessionInfo({ ...sessionInfo, endTime: e.target.value })}
-                    className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-slate-900 focus:border-blue-600 outline-none"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 font-bold focus:border-blue-600 outline-none"
                     placeholder="21:15"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Local
                 </label>
                 <input
                   type="text"
                   value={sessionInfo.location}
                   onChange={(e) => setSessionInfo({ ...sessionInfo, location: e.target.value })}
-                  className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-slate-900 focus:border-blue-600 outline-none"
-                  placeholder="Ex: Plenário Ulisses Guimarães"
+                  className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 font-bold focus:border-blue-600 outline-none"
+                  placeholder="Ex: Plenário Vereador Hugo Coelho"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100">
+              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                     Presidente
                   </label>
                   <input
                     type="text"
                     value={sessionInfo.presidentName}
                     onChange={(e) => setSessionInfo({ ...sessionInfo, presidentName: e.target.value })}
-                    className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-slate-900 focus:border-blue-600 outline-none"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 font-bold focus:border-blue-600 outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                     1º Secretário
                   </label>
                   <input
                     type="text"
                     value={sessionInfo.secretaryName}
                     onChange={(e) => setSessionInfo({ ...sessionInfo, secretaryName: e.target.value })}
-                    className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-slate-900 focus:border-blue-600 outline-none"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 font-bold focus:border-blue-600 outline-none"
                   />
                 </div>
               </div>
@@ -663,11 +878,19 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
                         : 'bg-slate-50 border border-slate-200 text-slate-400 opacity-60'
                     }`}
                   >
-                    <div>
-                      <p className="text-[11px] font-semibold">{c.parliamentaryName}</p>
-                      <p className="text-[9px] text-slate-500">
-                        {c.party} {c.role !== 'Vereador' ? `• ${c.role}` : ''}
-                      </p>
+                    <div className="flex items-center gap-2">
+                      <img
+                        src={c.photoUrl || getCouncillorPhotoUrl(c)}
+                        alt={c.parliamentaryName}
+                        className="w-7 h-7 rounded-full object-cover border border-slate-300 shrink-0 bg-slate-100"
+                        onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                      />
+                      <div>
+                        <p className="text-[11px] font-semibold">{c.parliamentaryName}</p>
+                        <p className="text-[9px] text-slate-500">
+                          {c.party} {c.role !== 'Vereador' ? `• ${c.role}` : ''}
+                        </p>
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-1">
@@ -773,7 +996,7 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
             </div>
 
             <p className="text-[11px] text-slate-600">
-              Matérias e correspondências lidas e apresentadas na Sessão para futuro encaminhamento regimental às Comissões Permanentes:
+              Matérias e correspondências lidas e apresentadas na Sessão:
             </p>
 
             {/* List of Pequeno Expediente Items */}
@@ -854,23 +1077,59 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
                           />
                         </div>
 
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-600 uppercase mb-0.5">Encaminhamento / Destino Regimental</label>
-                          <input
-                            type="text"
-                            value={editingPeqItemData.destination || ''}
-                            onChange={(e) => setEditingPeqItemData({ ...editingPeqItemData, destination: e.target.value })}
-                            className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-slate-900 text-xs"
-                          />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 uppercase mb-0.5">Encaminhamento / Destino Regimental</label>
+                            <input
+                              type="text"
+                              value={editingPeqItemData.destination || ''}
+                              onChange={(e) => setEditingPeqItemData({ ...editingPeqItemData, destination: e.target.value })}
+                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-slate-900 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 uppercase mb-0.5">Status no Expediente</label>
+                            <select
+                              value={editingPeqItemData.status || 'pendente'}
+                              onChange={(e) => setEditingPeqItemData({ ...editingPeqItemData, status: e.target.value as any })}
+                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-slate-900 text-xs font-bold"
+                            >
+                              <option value="pendente">Aguardando Leitura</option>
+                              <option value="lida">Lida no Expediente</option>
+                              <option value="retirada">Retirada da Pauta</option>
+                            </select>
+                          </div>
                         </div>
+
+                        {editingPeqItemData.status === 'retirada' && (
+                          <div>
+                            <label className="block text-[10px] font-bold text-rose-600 uppercase mb-0.5">Motivo da Retirada de Pauta</label>
+                            <input
+                              type="text"
+                              value={editingPeqItemData.withdrawalReason || ''}
+                              onChange={(e) => setEditingPeqItemData({ ...editingPeqItemData, withdrawalReason: e.target.value })}
+                              placeholder="Ex.: A requerimento verbal do Autor em sessão plenária"
+                              className="w-full bg-white border border-rose-300 rounded px-2 py-1 text-slate-900 text-xs"
+                            />
+                          </div>
+                        )}
                       </div>
                     );
                   }
 
+                  const isLida = item.status === 'lida';
+                  const isRetirada = item.status === 'retirada';
+
                   return (
                     <div
                       key={item.id}
-                      className="bg-slate-50 border border-slate-200 rounded p-3 space-y-1.5 relative hover:border-slate-300 transition-all"
+                      className={`border rounded p-3 space-y-1.5 relative transition-all ${
+                        isLida
+                          ? 'bg-emerald-50/40 border-emerald-300 border-l-4 border-l-emerald-600'
+                          : isRetirada
+                          ? 'bg-rose-50/40 border-rose-300 border-l-4 border-l-rose-600 opacity-90'
+                          : 'bg-slate-50 border-slate-200 border-l-4 border-l-amber-500'
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -883,9 +1142,78 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
                           <span className="text-[10px] text-slate-600 font-medium">
                             Autoria/Origem: {item.author}
                           </span>
+
+                          {/* Status Badge */}
+                          {isLida ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300">
+                              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                              LIDA {item.readAt ? `(${item.readAt})` : ''}
+                            </span>
+                          ) : isRetirada ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-black text-rose-800 bg-rose-100 px-2 py-0.5 rounded border border-rose-300">
+                              <Ban className="w-3 h-3 text-rose-600" />
+                              RETIRADA DA PAUTA
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded border border-amber-300">
+                              <Clock className="w-3 h-3 text-amber-600" />
+                              AGUARDANDO LEITURA
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {/* Botão Confirmar Leitura */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const now = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+                              const nextStatus = isLida ? 'pendente' : 'lida';
+                              setPequenoExpedienteItems(prev => prev.map(p => p.id === item.id ? {
+                                ...p,
+                                status: nextStatus,
+                                readAt: nextStatus === 'lida' ? (p.readAt || now) : undefined,
+                                withdrawalReason: undefined
+                              } : p));
+                            }}
+                            className={`px-2 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                              isLida
+                                ? 'bg-emerald-600 text-white shadow-2xs'
+                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300'
+                            }`}
+                            title={isLida ? 'Desmarcar leitura' : 'Confirmar leitura no expediente'}
+                          >
+                            {isLida ? 'Lida ✓' : 'Confirmar Leitura'}
+                          </button>
+
+                          {/* Botão Retirar de Pauta */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isRetirada) {
+                                setPequenoExpedienteItems(prev => prev.map(p => p.id === item.id ? { ...p, status: 'pendente', withdrawalReason: undefined } : p));
+                              } else {
+                                const reason = prompt('Motivo regimental da retirada de pauta:', 'A requerimento verbal do Autor em sessão');
+                                if (reason !== null) {
+                                  setPequenoExpedienteItems(prev => prev.map(p => p.id === item.id ? {
+                                    ...p,
+                                    status: 'retirada',
+                                    withdrawalReason: reason.trim() || 'A requerimento em sessão',
+                                    readAt: undefined
+                                  } : p));
+                                }
+                              }
+                            }}
+                            className={`px-2 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                              isRetirada
+                                ? 'bg-rose-600 text-white shadow-2xs'
+                                : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300'
+                            }`}
+                            title={isRetirada ? 'Desfazer retirada' : 'Retirar matéria da pauta'}
+                          >
+                            {isRetirada ? 'Retirada ✕' : 'Retirar de Pauta'}
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => handleStartEditPeqItem(item)}
@@ -909,11 +1237,18 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
                         {item.summary}
                       </p>
 
-                      {item.destination && (
+                      {isRetirada && item.withdrawalReason && (
+                        <div className="pl-7 text-[11px] text-rose-800 font-semibold italic flex items-center gap-1">
+                          <Ban className="w-3 h-3 text-rose-600 shrink-0" />
+                          <span>Motivo da Retirada: {item.withdrawalReason}</span>
+                        </div>
+                      )}
+
+                      {item.destination && !isRetirada && (
                         <div className="pl-7 flex items-center gap-1.5 text-[10px] text-slate-600">
-                          <span className="font-bold text-slate-700">Encaminhamento/Destino:</span>
+                          <span className="font-bold text-slate-700">Despacho/Destino:</span>
                           <span className="bg-slate-200/70 text-slate-700 px-2 py-0.5 rounded font-mono text-[9px]">
-                            {item.destination}
+                            {cleanPequenoExpedienteDestination(item.destination)}
                           </span>
                         </div>
                       )}
@@ -996,7 +1331,7 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
                     type="text"
                     value={newPeqItem.destination}
                     onChange={(e) => setNewPeqItem({ ...newPeqItem, destination: e.target.value })}
-                    placeholder="Ex: Lido no Expediente e encaminhado à Comissão de Constituição e Justiça"
+                    placeholder="Ex: Lido no Plenário / Lido no Expediente"
                     className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs text-slate-900 outline-none focus:border-blue-600"
                   />
                 </div>
@@ -1039,7 +1374,18 @@ export const AtaGenerator: React.FC<AtaGeneratorProps> = ({
                 </h3>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {onOpenImporter && (
+                  <button
+                    type="button"
+                    onClick={onOpenImporter}
+                    className="flex items-center gap-1.5 px-3 py-1 bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] rounded transition-colors shadow-xs cursor-pointer"
+                    title="Importar matérias e projetos diretamente de planilha do Excel (.xlsx, .csv)"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-200" />
+                    Importar de Planilha Excel
+                  </button>
+                )}
                 {processes && processes.length > 0 && (
                   <button
                     type="button"

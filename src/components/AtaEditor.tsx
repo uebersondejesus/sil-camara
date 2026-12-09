@@ -14,6 +14,7 @@ import {
   FileDown
 } from 'lucide-react';
 import { ItapurangaLogo } from './ItapurangaLogo';
+import { getSystemLogoDataUrl } from '../utils/systemLogo';
 import jsPDF from 'jspdf';
 import confetti from 'canvas-confetti';
 import { AtaDraft } from '../types';
@@ -97,21 +98,30 @@ export const AtaEditor: React.FC<AtaEditorProps> = ({
     const margin = 20;
     const pageWidth = 210 - margin * 2;
 
+    // Logo oficial da Câmara
+    try {
+      const logoData = getSystemLogoDataUrl();
+      const imgFormat = logoData.startsWith('data:image/jpeg') ? 'JPEG' : 'PNG';
+      doc.addImage(logoData, imgFormat, 97, 8, 16, 16);
+    } catch (e) {
+      console.warn('Could not add logo to Ata PDF:', e);
+    }
+
     doc.setFont('times', 'bold');
-    doc.setFontSize(14);
-    doc.text(draft.sessionInfo.chamberName.toUpperCase(), 105, 20, { align: 'center' });
-    doc.setFontSize(10);
+    doc.setFontSize(13);
+    doc.text(draft.sessionInfo.chamberName.toUpperCase(), 105, 30, { align: 'center' });
+    doc.setFontSize(9.5);
     doc.setFont('times', 'italic');
-    doc.text(`ESTADO DE ${draft.sessionInfo.state} - PODER LEGISLATIVO MUNICIPAL`, 105, 26, { align: 'center' });
+    doc.text(`ESTADO DE ${draft.sessionInfo.state} - PODER LEGISLATIVO MUNICIPAL`, 105, 35, { align: 'center' });
 
     doc.setLineWidth(0.5);
-    doc.line(margin, 29, 210 - margin, 29);
+    doc.line(margin, 39, 210 - margin, 39);
 
     doc.setFont('times', 'normal');
     doc.setFontSize(11);
 
     const splitLines = doc.splitTextToSize(ataText, pageWidth);
-    let cursorY = 36;
+    let cursorY = 46;
 
     splitLines.forEach((line: string) => {
       if (cursorY > 275) {

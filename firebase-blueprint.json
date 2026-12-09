@@ -1,0 +1,173 @@
+{
+  "entities": {
+    "councillors": {
+      "title": "Councillors",
+      "description": "Lista de Vereadores cadastrados no sistema da Câmara Municipal",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "fullName": { "type": "string" },
+        "parliamentaryName": { "type": "string" },
+        "party": { "type": "string" },
+        "role": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "fullName", "party", "role"]
+    },
+    "protocols": {
+      "title": "DocumentProtocols",
+      "description": "Documentos protocolados no Setor de Protocolo Geral",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "protocolNumber": { "type": "string text" },
+        "documentType": { "type": "string" },
+        "documentNumber": { "type": "string" },
+        "author": { "type": "string" },
+        "summary": { "type": "string" },
+        "targetDepartment": { "type": "string" },
+        "date": { "type": "string" },
+        "time": { "type": "string text" },
+        "status": { "type": "string" },
+        "autuadoProcessId": { "type": "string" },
+        "observations": { "type": "string" }
+      },
+      "required": ["id", "protocolNumber", "documentType", "author", "summary", "status"]
+    },
+    "processes": {
+      "title": "LegislativeProcesses",
+      "description": "Processos autuados e matérias em tramitação legislativa",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "processNumber": { "type": "string" },
+        "protocolNumber": { "type": "string" },
+        "propositionType": { "type": "string" },
+        "propositionNumber": { "type": "string" },
+        "author": { "type": "string text" },
+        "summary": { "type": "string" },
+        "urgency": { "type": "string" },
+        "stage": { "type": "string" },
+        "status": { "type": "string" },
+        "autuacaoDate": { "type": "string" },
+        "rapporteur": { "type": "string" },
+        "commissionOpinion": { "type": "string" }
+      },
+      "required": ["id", "processNumber", "propositionType", "author", "summary", "status", "stage"]
+    },
+    "plenary_sessions": {
+      "title": "PlenarySessions",
+      "description": "Sessões Plenárias (Agendadas, Em Andamento, Concluídas)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "status": { "type": "string" },
+        "sessionInfo": { "type": "object" },
+        "councillorsAttendance": { "type": "array" },
+        "previousAtaVoting": { "type": "object" },
+        "pequenoExpedienteItems": { "type": "array" },
+        "speeches": { "type": "array" },
+        "agendaItems": { "type": "array" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "status", "sessionInfo"]
+    },
+    "ata_drafts": {
+      "title": "AtaDrafts",
+      "description": "Biblioteca de Atas e Rascunhos da Câmara Municipal",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "sessionInfo": { "type": "object" },
+        "fullAtaText": { "type": "string" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "sessionInfo", "fullAtaText"]
+    },
+    "settings": {
+      "title": "Settings",
+      "description": "Configurações gerais do sistema da Câmara",
+      "type": "object",
+      "properties": {
+        "chamberName": { "type": "string" }
+      }
+    },
+    "attendance_records": {
+      "title": "AttendanceRecords",
+      "description": "Listas oficiais de presença dos vereadores nas sessões plenárias de 2025 e 2026",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "portalRowId": { "type": "number" },
+        "date": { "type": "string" },
+        "dateIso": { "type": "string" },
+        "year": { "type": "string" },
+        "sessionType": { "type": "string" },
+        "presentCount": { "type": "number" },
+        "absentCount": { "type": "number" },
+        "totalCouncillors": { "type": "number" },
+        "attendanceRate": { "type": "number" },
+        "presentCouncillors": { "type": "array" },
+        "absentCouncillors": { "type": "array" },
+        "pdfTitle": { "type": "string" },
+        "pdfUrl": { "type": "string" },
+        "portalUrl": { "type": "string" }
+      },
+      "required": ["id", "date", "year", "sessionType"]
+    }
+  },
+  "securityRules": [
+    {
+      "collection": "councillors",
+      "allow": {
+        "read": true,
+        "write": true
+      }
+    },
+    {
+      "collection": "protocols",
+      "allow": {
+        "read": true,
+        "write": true
+      }
+    },
+    {
+      "collection": "processes",
+      "allow": {
+        "read": true,
+        "write": true
+      }
+    },
+    {
+      "collection": "plenary_sessions",
+      "allow": {
+        "read": true,
+        "write": true
+      }
+    },
+    {
+      "collection": "ata_drafts",
+      "allow": {
+        "read": true,
+        "write": true
+      }
+    },
+    {
+      "collection": "settings",
+      "allow": {
+        "read": true,
+        "write": true
+      }
+    },
+    {
+      "collection": "attendance_records",
+      "allow": {
+        "read": true,
+        "write": true
+      }
+    }
+  ]
+}

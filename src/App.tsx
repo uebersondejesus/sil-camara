@@ -9,8 +9,18 @@ import { AtaLibrary } from './components/AtaLibrary';
 import { HelpSection } from './components/HelpSection';
 import { DocumentProtocolManager } from './components/DocumentProtocolManager';
 import { ProcessAutuacaoManager } from './components/ProcessAutuacaoManager';
+import { StandingCommissionsManager } from './components/StandingCommissionsManager';
+import { PlenarySessionManager } from './components/PlenarySessionManager';
+import { SessionAgendaManager } from './components/SessionAgendaManager';
+import { MobileCouncillorTerminal } from './components/MobileCouncillorTerminal';
+import { OfficialAttendanceManager } from './components/OfficialAttendanceManager';
+import { MesaDiretoraElectionManager } from './components/MesaDiretoraElectionManager';
+import { VotingCubeManager } from './components/VotingCubeManager';
 
-import { Councillor, AtaDraft, DocumentProtocol, LegislativeProcess } from './types';
+import { Councillor, AtaDraft, DocumentProtocol, LegislativeProcess, UserSessionProfile } from './types';
+import { PlenarySession, INITIAL_PLENARY_SESSIONS } from './data/plenaryData';
+import { ITAPURANGA_PROPOSICOES, ITAPURANGA_SESSIONS } from './data/itapurangaPautasData';
+import { ITAPURANGA_GENERATED_ATAS } from './data/generatedAtasData';
 import { ExcelImporterModal } from './components/ExcelImporterModal';
 import { 
   DEFAULT_COUNCILLORS, 
@@ -20,21 +30,218 @@ import {
   DEFAULT_SAMPLE_PROTOCOLS,
   DEFAULT_SAMPLE_PROCESSES
 } from './data/defaults';
+import { unifyAndDeduplicateCouncillors } from './utils/councillorUnification';
+import { 
+  subscribeCouncillors, 
+  saveAllCouncillorsToFirestore, 
+  subscribeProtocols, 
+  saveProtocolToFirestore, 
+  saveAllProtocolsToFirestore,
+  subscribeProcesses, 
+  saveProcessToFirestore, 
+  saveAllProcessesToFirestore,
+  subscribeAtaLibrary, 
+  saveAtaToFirestore, 
+  deleteAtaFromFirestore, 
+  subscribeChamberSettings, 
+  saveChamberSettingsToFirestore,
+  subscribePlenarySessions,
+  savePlenarySessionToFirestore
+} from './lib/firestoreSync';
+import { regularizeBatchSequencesAndProcesses } from './utils/legislativeNumbering';
+import { doc, deleteDoc } from 'firebase/firestore';
+import { db } from './lib/firebase';
+import { buildSessionDataForGenerator, SessionDataToGenerateAta } from './utils/sessionToGenerator';
+import { sanitizePlenarySession, sanitizePlenarySessions } from './utils/sanitizeAgenda';
+import { LOCAL_STORAGE_KEY, SYSTEM_LOGO_UPDATED_EVENT } from './utils/systemLogo';
+import { safeStorage } from './utils/safeStorage';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabType>('dashboard');
+  // Check if opened as standalone mobile terminal (e.g. on councillor's phone or ?app=vereador)
+  const isStandaloneQuery = typeof window !== 'undefined' && (
+    new URLSearchParams(window.location.search).get('app') === 'vereador' ||
+    new URLSearchParams(window.location.search).get('terminal') === '1' ||
+    new URLSearchParams(window.location.search).get('view') === 'mobile'
+  );
+
+  const [activeTab, setActiveTab] = useState<TabType>(() => {
+    return isStandaloneQuery ? 'mobile_terminal' : 'dashboard';
+  });
+  const [selectedPlenarySessionId, setSelectedPlenarySessionId] = useState<string | undefined>(undefined);
   const [isImporterOpen, setIsImporterOpen] = useState(false);
+  const [isStandaloneMode, setIsStandaloneMode] = useState(isStandaloneQuery);
+
+  // User Profile State (Councillor Login vs Admin)
+  const [currentUser, setCurrentUser] = useState<UserSessionProfile>(() => {
+    try {
+      const saved = safeStorage.getItem('redactor_current_user');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object' && typeof parsed.name === 'string') {
+          if (!parsed.name.includes('Alexandre Neto')) {
+            return parsed;
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('Error reading currentUser from localStorage:', e);
+    }
+    return {
+      id: 'admin_mesa',
+      name: 'Mesa Diretora / Secretaria (Admin)',
+      role: 'admin'
+    };
+  });
+
+  // Active Plenary Session for realtime presence tracking
+  const [activePlenarySession, setActivePlenarySession] = useState<PlenarySession>(() => {
+    return sanitizePlenarySession(INITIAL_PLENARY_SESSIONS[0]);
+  });
+
+  useEffect(() => {
+    const unsub = subscribePlenarySessions((sessionsList) => {
+      if (sessionsList && sessionsList.length > 0) {
+        const sess = sessionsList.find(s => s.id === selectedPlenarySessionId) || sessionsList[0];
+        // Ensure attendance is unified
+        const unifiedAttendance = unifyAndDeduplicateCouncillors(sess.councillorsAttendance || DEFAULT_COUNCILLORS);
+        setActivePlenarySession(sanitizePlenarySession({
+          ...sess,
+          councillorsAttendance: unifiedAttendance
+        }));
+      }
+    });
+    return () => unsub();
+  }, [selectedPlenarySessionId]);
+
+  const isCurrentPresenceRegistered = Boolean(
+    currentUser?.role === 'councillor' &&
+    currentUser?.councillorId &&
+    Array.isArray(activePlenarySession?.councillorsAttendance) &&
+    activePlenarySession.councillorsAttendance.some(
+      c => c?.id === currentUser.councillorId && c?.status === 'presente'
+    )
+  );
+
+  const handleRegisterPresence = (councillorId: string) => {
+    if (!activePlenarySession) return;
+    const updatedAttendance = activePlenarySession.councillorsAttendance.map(c =>
+      c.id === councillorId ? { ...c, status: 'presente' as const } : c
+    );
+    const updatedSession: PlenarySession = {
+      ...activePlenarySession,
+      councillorsAttendance: updatedAttendance,
+      updatedAt: new Date().toISOString()
+    };
+    savePlenarySessionToFirestore(updatedSession);
+  };
+
+  const handleCastMobileVote = (
+    agendaItemId: string, 
+    councillorId: string, 
+    councillorName: string, 
+    vote: 'sim' | 'nao' | 'abstencao',
+    authMethod: 'pin' | 'biometria' | 'painel'
+  ) => {
+    if (!activePlenarySession) return;
+    
+    const updatedAgenda = activePlenarySession.agendaItems.map(item => {
+      if (item.id !== agendaItemId) return item;
+
+      const currentVotes = item.individualVotes || [];
+      const updatedIndividual = [
+        ...currentVotes.filter(v => v.councillorId !== councillorId),
+        { 
+          councillorId, 
+          councillorName, 
+          vote,
+          votedAt: new Date().toISOString(),
+          authMethod,
+          receiptHash: 'ITAP-' + Math.random().toString(36).substring(2, 9).toUpperCase()
+        }
+      ];
+
+      const simVotes = updatedIndividual.filter(v => v.vote === 'sim').map(v => v.councillorName);
+      const naoVotes = updatedIndividual.filter(v => v.vote === 'nao').map(v => v.councillorName);
+      const abstentionVotes = updatedIndividual.filter(v => v.vote === 'abstencao').map(v => v.councillorName);
+
+      let autoResult = item.result;
+      const totalSim = simVotes.length;
+      const totalNao = naoVotes.length;
+
+      if (totalSim > 0 || totalNao > 0) {
+        if (item.quorumRequired === 'maioria_qualificada_2_3') {
+          const requiredTwoThirds = Math.ceil((councillors.length * 2) / 3);
+          autoResult = totalSim >= requiredTwoThirds ? 'aprovado' : 'rejeitado';
+        } else {
+          autoResult = totalSim > totalNao ? 'aprovado' : 'rejeitado';
+        }
+      }
+
+      return {
+        ...item,
+        individualVotes: updatedIndividual,
+        votesInFavor: simVotes,
+        votesAgainst: naoVotes,
+        abstentions: abstentionVotes,
+        result: autoResult
+      };
+    });
+
+    const updatedSession: PlenarySession = {
+      ...activePlenarySession,
+      agendaItems: updatedAgenda,
+      updatedAt: new Date().toISOString()
+    };
+    setActivePlenarySession(updatedSession);
+    savePlenarySessionToFirestore(updatedSession);
+  };
+
+  const handleRequestSpeech = (
+    councillorId: string, 
+    councillorName: string, 
+    type: 'discussao' | 'aparte' | 'pela_ordem' | 'explicacao_pessoal'
+  ) => {
+    if (!activePlenarySession) return;
+    const existingRequests = activePlenarySession.speechRequests || [];
+    const newReq = {
+      id: `speech_${Date.now()}`,
+      councillorId,
+      councillorName,
+      type,
+      requestedAt: new Date().toLocaleTimeString('pt-BR'),
+      status: 'aguardando' as const
+    };
+    const updatedSession: PlenarySession = {
+      ...activePlenarySession,
+      speechRequests: [...existingRequests, newReq],
+      updatedAt: new Date().toISOString()
+    };
+    savePlenarySessionToFirestore(updatedSession);
+  };
   
   // Roster of councillors
   const [councillors, setCouncillors] = useState<Councillor[]>(() => {
-    const saved = localStorage.getItem('redactor_councillors');
-    return saved ? JSON.parse(saved) : DEFAULT_COUNCILLORS;
+    try {
+      const saved = localStorage.getItem('redactor_councillors');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return unifyAndDeduplicateCouncillors(parsed);
+        }
+      }
+    } catch (e) {
+      console.warn('Error reading councillors from localStorage:', e);
+    }
+    return DEFAULT_COUNCILLORS;
   });
 
   // Reference Template Model
   const [referenceTemplate, setReferenceTemplate] = useState<string>(() => {
-    const saved = localStorage.getItem('redactor_template');
-    return saved || DEFAULT_TEMPLATE_MODEL;
+    try {
+      const saved = localStorage.getItem('redactor_template');
+      if (typeof saved === 'string' && saved.length > 0) return saved;
+    } catch (e) {}
+    return DEFAULT_TEMPLATE_MODEL;
   });
 
   // Current active Ata draft
@@ -42,99 +249,169 @@ export default function App() {
 
   // Document Protocols
   const [protocols, setProtocols] = useState<DocumentProtocol[]>(() => {
-    const saved = localStorage.getItem('redactor_protocols');
-    return saved ? JSON.parse(saved) : DEFAULT_SAMPLE_PROTOCOLS;
+    try {
+      const saved = localStorage.getItem('redactor_protocols');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          if (!parsed.some(p => p && p.id && String(p.id).startsWith('prot_itap_') && p.pdfUrl)) {
+            return DEFAULT_SAMPLE_PROTOCOLS;
+          }
+          return parsed;
+        }
+      }
+    } catch (e) {
+      console.warn('Error reading protocols from localStorage:', e);
+    }
+    return DEFAULT_SAMPLE_PROTOCOLS;
   });
 
   // Legislative & Administrative Processes
   const [processes, setProcesses] = useState<LegislativeProcess[]>(() => {
-    const saved = localStorage.getItem('redactor_processes');
-    return saved ? JSON.parse(saved) : DEFAULT_SAMPLE_PROCESSES;
+    try {
+      const saved = localStorage.getItem('redactor_processes');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length >= 50 && parsed.some(p => p && (p.presentationDate || p.votingDate))) {
+          return parsed;
+        }
+      }
+    } catch (e) {
+      console.warn('Error reading processes from localStorage:', e);
+    }
+    return ITAPURANGA_PROPOSICOES;
   });
 
   const [selectedProtocolForAutuacao, setSelectedProtocolForAutuacao] = useState<DocumentProtocol | null>(null);
 
-  // Library of saved Atas
+  // Library of saved Atas (Pre-populated with all 260 official Atas of Itapuranga)
   const [library, setLibrary] = useState<AtaDraft[]>(() => {
-    const saved = localStorage.getItem('redactor_library');
-    if (saved) return JSON.parse(saved);
-    
-    // Pre-populate with a sample approved Ata for instant previewing
-    const initialSample: AtaDraft = {
-      id: 'sample_ata_14',
-      sessionInfo: DEFAULT_SESSION_INFO,
-      councillors: DEFAULT_COUNCILLORS,
-      agendaItems: DEFAULT_SAMPLE_AGENDA,
-      speeches: [],
-      fullAtaText: `ATA DA DÉCIMA QUARTA SESSÃO ORDINÁRIA DA DÉCIMA NONA LEGISLATURA DA CÂMARA MUNICIPAL DE ITAPURANGA, REALIZADA EM 07 DE AGOSTO DE 2026.
-
-Aos sete dias do mês de agosto do ano de dois mil e vinte e seis, às dezenove horas, no Plenário da Câmara Municipal de Itapuranga, localizado no Plenário Ulisses Guimarães, sob a Presidência do Vereador Antônio Carlos de Oliveira e secretariada pelo Vereador Roberto Ribeiro da Silva, reuniu-se ordinariamente o Poder Legislativo Municipal.
-
-EXPEDIENTE E VERIFICAÇÃO DE QUÓRUM:
-Registrou-se a presença dos seguintes Senhores Vereadores: Antônio Carlos de Oliveira, Maria Lúcia Fernandes Guimarães, Roberto Ribeiro da Silva, Cláudio José dos Santos, Alexandre Pereira Neto, Aparecida das Graças Souza, Francisco de Assis Lima, Gerson Martins Barbosa, José Eduardo Rodrigues e Luciano Ramos de Almeida. Verificado o quórum regimental com a presença de dez parlamentares, o Senhor Presidente declarou aberta a sessão com a seguinte invocação: "Sob a proteção de Deus e em nome do povo de Itapuranga, declaramos abertos os nossos trabalhos". Registrou-se a ausência justificada do Vereador Waldir Pereira de Castro por razões de saúde.
-
-LEITURA E APRECIAÇÃO DA ATA ANTERIOR:
-Colocada em discussão e votação a Ata da Décima Terceira Sessão Ordinária, a mesma foi APROVADA por unanimidade dos presentes, sem restrições.
-
-ORDEM DO DIA:
-Passou-se à apreciação das matérias constantes da Pauta da Ordem do Dia:
-
-1. PROJETO DE LEI Nº 018/2026 – Autoria: Poder Executivo Municipal. Ementa: Dispõe sobre a abertura de crédito adicional suplementar no orçamento vigente para reformas das Escolas Municipais e aquisição de transporte escolar. Em discussão e votação em regime de urgência especial. Resultado: APROVADO por unanimidade dos presentes.
-
-2. REQUERIMENTO Nº 042/2026 – Autoria: Vereador Beto Ribeiro. Ementa: Solicita ao Secretário Municipal de Obras a operação tapa-buracos e recapeamento asfáltico na Avenida Bernardo Sayão, Bairro Alto da Boa Vista. Resultado: APROVADO por unanimidade dos presentes.
-
-3. MOÇÃO Nº 009/2026 – Autoria: Vereadora Professora Lucinha. Ementa: Moção de Aplausos e Congratulações aos profissionais da Saúde do Hospital Municipal pelos relevantes serviços prestados à comunidade itapuranguense. Resultado: APROVADA por unanimidade dos presentes.
-
-GRANDE EXPEDIENTE E EXPLICAÇÕES PESSOAIS:
-Franqueada a palavra aos Senhores Vereadores inscritos:
-
-- O Vereador Alexandre Neto usou da palavra para parabenizar a aprovação do Projeto de Lei nº 018/2026, ressaltando a relevância dos recursos para o início do ano letivo. Em seguida, requereu à Secretaria de Obras atenção especial para a iluminação pública no setor rural.
-
-- A Vereadora Professora Lucinha usou da palavra para agradecer a todos os parlamentares pela aprovação unânime da Moção de Aplausos aos profissionais de saúde. Na oportunidade, cobrou reforço nos programas de assistência social às famílias vulneráveis do município.
-
-- O Vereador Zé Eduardo usou da palavra para parabenizar a Mesa Diretora pela condução célere dos trabalhos plenários. Abordou a necessidade de patrolamento das estradas vicinais para o escoamento agrícola e fez um apelo público referente às interrupções de energia na região.
-
-ENCERRAMENTO:
-Nada mais havendo a tratar, o Senhor Presidente agradeceu a presença de todos e declarou encerrada a presente Sessão às vinte e uma horas e quinze minutos, determinando a lavratura da presente Ata que, após lida e approveda, será assinada pela Mesa Diretora.
-
-Plenário da Câmara Municipal de Itapuranga, em 07 de agosto de 2026.`,
-      templateModelUsed: DEFAULT_TEMPLATE_MODEL,
-      status: 'aprovada',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      auditNotes: ['Ata aprovada sem emendas.'],
-    };
-    return [initialSample];
+    try {
+      const saved = localStorage.getItem('redactor_library');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length >= 200) return parsed;
+        const map = new Map<string, AtaDraft>();
+        ITAPURANGA_GENERATED_ATAS.forEach(a => map.set(a.id, a));
+        if (Array.isArray(parsed)) {
+          parsed.forEach(a => {
+            if (a && a.id) map.set(a.id, a);
+          });
+        }
+        return Array.from(map.values());
+      }
+    } catch (e) {
+      console.warn('Error reading library from localStorage:', e);
+    }
+    return ITAPURANGA_GENERATED_ATAS;
   });
 
-  // Save changes to localStorage
+  // Synchronize state with Firestore real-time listeners and localStorage fallback
   useEffect(() => {
-    localStorage.setItem('redactor_councillors', JSON.stringify(councillors));
+    const unsub = subscribeCouncillors((data) => setCouncillors(data), DEFAULT_COUNCILLORS);
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribeProtocols((data) => setProtocols(data), DEFAULT_SAMPLE_PROTOCOLS);
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribeProcesses((data) => setProcesses(data), DEFAULT_SAMPLE_PROCESSES);
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribeAtaLibrary((data) => {
+      if (data && data.length > 0) {
+        setLibrary(data);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribeChamberSettings((s) => {
+      if (s.referenceTemplate) setReferenceTemplate(s.referenceTemplate);
+      if (s.systemLogo !== undefined) {
+        if (s.systemLogo) {
+          safeStorage.setItem(LOCAL_STORAGE_KEY, s.systemLogo);
+        } else {
+          safeStorage.removeItem(LOCAL_STORAGE_KEY);
+        }
+        window.dispatchEvent(new CustomEvent(SYSTEM_LOGO_UPDATED_EVENT));
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Catalog of plenary sessions for global reference and linking
+  const [allSessions, setAllSessions] = useState<PlenarySession[]>(() => {
+    try {
+      const saved = safeStorage.getItem('redactor_plenary_sessions');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return sanitizePlenarySessions(parsed);
+      }
+    } catch (e) {
+      console.warn('Error reading plenary sessions from storage:', e);
+    }
+    return sanitizePlenarySessions(INITIAL_PLENARY_SESSIONS);
+  });
+
+  useEffect(() => {
+    const unsub = subscribePlenarySessions((cloudSessions) => {
+      if (cloudSessions && cloudSessions.length > 0) {
+        setAllSessions(sanitizePlenarySessions(cloudSessions));
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Session data prepared for the Ata Generator
+  const [sessionForGenerator, setSessionForGenerator] = useState<SessionDataToGenerateAta | null>(null);
+
+  const handleSendSessionToGenerator = (session: PlenarySession) => {
+    const prepared = buildSessionDataForGenerator(session);
+    setSessionForGenerator(prepared);
+    setActiveTab('generator');
+  };
+
+  // Save changes to safeStorage & Firestore
+  useEffect(() => {
+    safeStorage.setItem('redactor_councillors', JSON.stringify(councillors));
   }, [councillors]);
 
   useEffect(() => {
-    localStorage.setItem('redactor_template', referenceTemplate);
+    safeStorage.setItem('redactor_template', referenceTemplate);
   }, [referenceTemplate]);
 
   useEffect(() => {
-    localStorage.setItem('redactor_library', JSON.stringify(library));
+    safeStorage.setItem('redactor_library', JSON.stringify(library));
   }, [library]);
 
   useEffect(() => {
-    localStorage.setItem('redactor_protocols', JSON.stringify(protocols));
+    safeStorage.setItem('redactor_protocols', JSON.stringify(protocols));
   }, [protocols]);
 
   useEffect(() => {
-    localStorage.setItem('redactor_processes', JSON.stringify(processes));
+    safeStorage.setItem('redactor_processes', JSON.stringify(processes));
   }, [processes]);
 
   // Protocol Handlers
   const handleAddProtocol = (newProtocol: DocumentProtocol) => {
     setProtocols([newProtocol, ...protocols]);
+    saveProtocolToFirestore(newProtocol);
   };
 
-  const handleDeleteProtocol = (id: string) => {
+  const handleDeleteProtocol = async (id: string) => {
     setProtocols(protocols.filter(p => p.id !== id));
+    try {
+      await deleteDoc(doc(db, 'protocols', id));
+    } catch (e) {
+      console.error('Error deleting protocol in Firestore:', e);
+    }
   };
 
   const handleAutuarProtocolFromList = (protocol: DocumentProtocol) => {
@@ -145,29 +422,39 @@ Plenário da Câmara Municipal de Itapuranga, em 07 de agosto de 2026.`,
   // Process Handlers
   const handleAddProcess = (newProcess: LegislativeProcess) => {
     setProcesses([newProcess, ...processes]);
+    saveProcessToFirestore(newProcess);
 
     // Update status of linked protocol if exists
     if (newProcess.protocolId) {
-      setProtocols(protocols.map(p => {
+      const updatedProtocols = protocols.map(p => {
         if (p.id === newProcess.protocolId) {
-          return {
+          const updated = {
             ...p,
-            status: 'autuado',
+            status: 'autuado' as const,
             processId: newProcess.id,
             processNumber: newProcess.processNumber
           };
+          saveProtocolToFirestore(updated);
+          return updated;
         }
         return p;
-      }));
+      });
+      setProtocols(updatedProtocols);
     }
   };
 
   const handleUpdateProcess = (updatedProcess: LegislativeProcess) => {
     setProcesses(processes.map(p => p.id === updatedProcess.id ? updatedProcess : p));
+    saveProcessToFirestore(updatedProcess);
   };
 
-  const handleDeleteProcess = (id: string) => {
+  const handleDeleteProcess = async (id: string) => {
     setProcesses(processes.filter(p => p.id !== id));
+    try {
+      await deleteDoc(doc(db, 'processes', id));
+    } catch (e) {
+      console.error('Error deleting process in Firestore:', e);
+    }
   };
 
   const handleImportProcessToAta = (process: LegislativeProcess) => {
@@ -180,20 +467,46 @@ Plenário da Câmara Municipal de Itapuranga, em 07 de agosto de 2026.`,
     importedProcesses: LegislativeProcess[],
     clearExisting: boolean
   ) => {
+    let nextProtocols: DocumentProtocol[];
+    let nextProcesses: LegislativeProcess[];
+
     if (clearExisting) {
-      setProtocols(importedProtocols);
-      setProcesses(importedProcesses);
+      nextProtocols = importedProtocols;
+      nextProcesses = importedProcesses;
     } else {
-      setProtocols([...importedProtocols, ...protocols]);
-      setProcesses([...importedProcesses, ...processes]);
+      nextProtocols = [...importedProtocols, ...protocols];
+      nextProcesses = [...importedProcesses, ...processes];
     }
+
+    setProtocols(nextProtocols);
+    setProcesses(nextProcesses);
+    saveAllProtocolsToFirestore(nextProtocols);
+    saveAllProcessesToFirestore(nextProcesses);
+  };
+
+  // Regularize batch sequences and autuações handler
+  const handleRegularizeProcessesAndProtocols = () => {
+    const { regularizedProcesses, regularizedProtocols, summaryChanges } = regularizeBatchSequencesAndProcesses(processes, protocols);
+    setProcesses(regularizedProcesses);
+    setProtocols(regularizedProtocols);
+    saveAllProcessesToFirestore(regularizedProcesses);
+    saveAllProtocolsToFirestore(regularizedProtocols);
+    return { regularizedProcesses, regularizedProtocols, totalModified: summaryChanges.modifiedProcessesCount };
   };
 
   // Clear Fictitious / Sample Data Handler
-  const handleClearFictitiousData = () => {
+  const handleClearFictitiousData = async () => {
     if (window.confirm("Deseja realmente apagar todas as matérias e processos de exemplo fictícios?")) {
+      const protocolIds = protocols.map(p => p.id);
+      const processIds = processes.map(pr => pr.id);
       setProtocols([]);
       setProcesses([]);
+      for (const id of protocolIds) {
+        deleteDoc(doc(db, 'protocols', id)).catch(() => {});
+      }
+      for (const id of processIds) {
+        deleteDoc(doc(db, 'processes', id)).catch(() => {});
+      }
     }
   };
 
@@ -203,6 +516,7 @@ Plenário da Câmara Municipal de Itapuranga, em 07 de agosto de 2026.`,
       id: `ata_${Date.now()}`,
       sessionInfo: resultData.sessionInfo,
       councillors: resultData.councillors,
+      pequenoExpedienteItems: resultData.pequenoExpedienteItems,
       agendaItems: resultData.agendaItems,
       speeches: resultData.speeches,
       fullAtaText: resultData.fullAtaText,
@@ -211,6 +525,7 @@ Plenário da Câmara Municipal de Itapuranga, em 07 de agosto de 2026.`,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       auditNotes: resultData.auditNotes,
+      youtubeUrl: resultData.youtubeUrl,
     };
 
     setCurrentDraft(newDraft);
@@ -229,17 +544,43 @@ Plenário da Câmara Municipal de Itapuranga, em 07 de agosto de 2026.`,
     }
     setLibrary(updatedLib);
     setCurrentDraft(approvedDraft);
+    saveAtaToFirestore(approvedDraft);
   };
 
   const handleDeleteAta = (id: string) => {
     const updated = library.filter((item) => item.id !== id);
     setLibrary(updated);
+    deleteAtaFromFirestore(id);
     if (currentDraft && currentDraft.id === id) {
       setCurrentDraft(null);
     }
   };
 
   const chamberName = councillors[0] ? DEFAULT_SESSION_INFO.chamberName : 'Câmara Municipal';
+
+  // If accessed directly as a standalone mobile app on phone (?app=vereador)
+  if (isStandaloneMode) {
+    return (
+      <MobileCouncillorTerminal
+        session={activePlenarySession}
+        councillors={councillors}
+        currentUser={currentUser}
+        setCurrentUser={setCurrentUser}
+        processes={processes}
+        onCastVote={handleCastMobileVote}
+        onRegisterPresence={handleRegisterPresence}
+        onRequestSpeech={handleRequestSpeech}
+        onOpenPdfModal={(url, title) => {
+          window.open(url || 'https://sapl.itapuranga.go.leg.br', '_blank');
+        }}
+        isStandalone={true}
+        onExitStandalone={() => {
+          setIsStandaloneMode(false);
+          setActiveTab('dashboard');
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#f8fafc] text-slate-900 flex flex-col font-sans selection:bg-blue-600 selection:text-white">
@@ -249,6 +590,12 @@ Plenário da Câmara Municipal de Itapuranga, em 07 de agosto de 2026.`,
         setActiveTab={setActiveTab}
         chamberName={chamberName}
         hasDraft={currentDraft !== null}
+        councillors={councillors}
+        currentUser={currentUser}
+        setCurrentUser={setCurrentUser}
+        onOpenImporter={() => setIsImporterOpen(true)}
+        onRegisterPresence={handleRegisterPresence}
+        isCurrentPresenceRegistered={isCurrentPresenceRegistered}
       />
 
       {/* Main Container */}
@@ -261,6 +608,7 @@ Plenário da Câmara Municipal de Itapuranga, em 07 de agosto de 2026.`,
             library={library}
             councillors={councillors}
             chamberName={chamberName}
+            onOpenImporter={() => setIsImporterOpen(true)}
           />
         )}
 
@@ -269,6 +617,15 @@ Plenário da Câmara Municipal de Itapuranga, em 07 de agosto de 2026.`,
             councillors={councillors}
             onGenerateSuccess={handleGenerateSuccess}
             referenceTemplate={referenceTemplate}
+            processes={processes}
+            protocols={protocols}
+            onOpenImporter={() => setIsImporterOpen(true)}
+            initialSessionData={sessionForGenerator}
+            availableSessions={allSessions}
+            onSelectSessionToLoad={(sess) => {
+              handleSendSessionToGenerator(sess);
+            }}
+            onClearInitialSessionData={() => setSessionForGenerator(null)}
           />
         )}
 
@@ -287,6 +644,7 @@ Plenário da Câmara Municipal de Itapuranga, em 07 de agosto de 2026.`,
         {activeTab === 'protocol' && (
           <DocumentProtocolManager
             protocols={protocols}
+            processes={processes}
             onAddProtocol={handleAddProtocol}
             onDeleteProtocol={handleDeleteProtocol}
             onAutuarProtocol={handleAutuarProtocolFromList}
@@ -311,20 +669,165 @@ Plenário da Câmara Municipal de Itapuranga, em 07 de agosto de 2026.`,
             onImportProcessToAta={handleImportProcessToAta}
             onOpenImporter={() => setIsImporterOpen(true)}
             onClearFictitiousData={handleClearFictitiousData}
+            onNavigate={(tab) => setActiveTab(tab)}
+            onRegularizeProcesses={handleRegularizeProcessesAndProtocols}
+          />
+        )}
+
+        {activeTab === 'commissions' && (
+          <StandingCommissionsManager
+            councillors={councillors}
+            processes={processes}
+            chamberName={chamberName}
+            onUpdateProcess={(processId, updatedFields) => {
+              const proc = processes.find(p => p.id === processId);
+              if (proc) {
+                handleUpdateProcess({ ...proc, ...updatedFields });
+              }
+            }}
+            onNavigate={(tab) => setActiveTab(tab)}
+          />
+        )}
+
+        {activeTab === 'pauta' && (
+          <SessionAgendaManager
+            councillors={councillors}
+            processes={processes}
+            protocols={protocols}
+            chamberName={chamberName}
+            onSendPautaToPlenary={(sess) => {
+              setActivePlenarySession(sess);
+              setActiveTab('plenary');
+            }}
+            onSendPautaToGenerator={(sessionData) => {
+              handleSendSessionToGenerator(sessionData);
+            }}
+            onViewAtaForSession={(sess) => {
+              const matchedAta = library.find(
+                a => a.id === `ata_itap_${sess.id}` || 
+                     (a.sessionInfo.sessionNumber === sess.sessionInfo.sessionNumber && a.sessionInfo.date === sess.sessionInfo.date)
+              ) || ITAPURANGA_GENERATED_ATAS.find(
+                a => a.id === `ata_itap_${sess.id}` || 
+                     (a.sessionInfo.sessionNumber === sess.sessionInfo.sessionNumber && a.sessionInfo.date === sess.sessionInfo.date)
+              );
+              if (matchedAta) {
+                setCurrentDraft(matchedAta);
+                setActiveTab('editor');
+              }
+            }}
+            onNavigate={(tab) => setActiveTab(tab)}
+          />
+        )}
+
+        {activeTab === 'plenary' && (
+          <PlenarySessionManager
+            councillors={councillors}
+            processes={processes}
+            protocols={protocols}
+            onSaveAtaToLibrary={handleSaveToLibrary}
+            onNavigateToEditor={(draft) => {
+              setCurrentDraft(draft);
+              setActiveTab('editor');
+            }}
+            onSendToGenerator={(sess) => {
+              handleSendSessionToGenerator(sess);
+            }}
+            chamberName={chamberName}
+            currentUser={currentUser}
+            onRegisterPresence={handleRegisterPresence}
+            onNavigate={(tab) => setActiveTab(tab)}
+            initialSessionId={selectedPlenarySessionId}
+            onActiveSessionChange={(sess) => {
+              setActivePlenarySession(sess);
+              setSelectedPlenarySessionId(sess.id);
+            }}
+          />
+        )}
+
+        {activeTab === 'voting_cube' && (
+          <VotingCubeManager
+            sessions={allSessions}
+            councillors={councillors}
+            chamberName={chamberName}
+            onOpenSessionPlenary={(sessionId) => {
+              setSelectedPlenarySessionId(sessionId);
+              setActiveTab('plenary');
+            }}
+          />
+        )}
+
+        {activeTab === 'mobile_terminal' && (
+          <MobileCouncillorTerminal
+            session={activePlenarySession}
+            councillors={councillors}
+            currentUser={currentUser}
+            setCurrentUser={setCurrentUser}
+            processes={processes}
+            onCastVote={handleCastMobileVote}
+            onRegisterPresence={handleRegisterPresence}
+            onRequestSpeech={handleRequestSpeech}
+            onOpenPdfModal={(url, title) => {
+              window.open(url || 'https://sapl.itapuranga.go.leg.br', '_blank');
+            }}
+            onEnterStandalone={() => setIsStandaloneMode(true)}
+          />
+        )}
+
+
+        {activeTab === 'attendance' && (
+          <OfficialAttendanceManager
+            onNavigateToPlenary={(sessionId) => {
+              if (sessionId) {
+                setSelectedPlenarySessionId(sessionId);
+              }
+              setActiveTab('plenary');
+            }}
+            onNavigateToGenerator={(sessionId) => {
+              if (sessionId) {
+                const target = INITIAL_PLENARY_SESSIONS.find(s => s.id === sessionId);
+                if (target) {
+                  handleSendSessionToGenerator(target);
+                  return;
+                }
+              }
+              setActiveTab('generator');
+            }}
+          />
+        )}
+
+        {activeTab === 'mesa_election' && (
+          <MesaDiretoraElectionManager
+            councillors={councillors}
+            chamberName={chamberName}
+            sessionContextDate={activePlenarySession?.sessionInfo?.date || '15/02/2026'}
+            initialAttendanceStatus={activePlenarySession?.councillorsAttendance?.map(a => ({
+              councillorId: a.id,
+              status: a.status
+            }))}
+            onIntegrateWithAta={(summaryText) => {
+              // Notificar e registrar
+            }}
+            onNavigateToPlenary={() => setActiveTab('plenary')}
           />
         )}
 
         {activeTab === 'councillors' && (
           <CouncillorsManager
             councillors={councillors}
-            onUpdateCouncillors={setCouncillors}
+            onUpdateCouncillors={(updated) => {
+              setCouncillors(updated);
+              saveAllCouncillorsToFirestore(updated);
+            }}
           />
         )}
 
         {activeTab === 'template' && (
           <TemplateManager
             referenceTemplate={referenceTemplate}
-            onUpdateTemplate={setReferenceTemplate}
+            onUpdateTemplate={(updated) => {
+              setReferenceTemplate(updated);
+              saveChamberSettingsToFirestore({ referenceTemplate: updated });
+            }}
           />
         )}
 

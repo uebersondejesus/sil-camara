@@ -20,10 +20,23 @@ import {
   ChevronDown,
   ChevronUp,
   User,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Download,
+  Eye,
+  Paperclip,
+  Upload
 } from 'lucide-react';
-import { DocumentProtocol, ProtocolOrigin, PropositionType, Councillor } from '../types';
+import { DocumentProtocol, ProtocolOrigin, PropositionType, Councillor, LegislativeProcess } from '../types';
 import { ItapurangaLogo } from './ItapurangaLogo';
+import { AuthorCombobox } from './AuthorCombobox';
+import { DepartmentCombobox } from './DepartmentCombobox';
+import { 
+  getNextSequenceForType, 
+  getNextProtocolNumber, 
+  extractCleanNumber,
+  formatProcessNumberDisplay
+} from '../utils/legislativeNumbering';
+import { parsePropositionTypeAndAcronym, formatNumberWithDot } from '../utils/acronyms';
 
 const PROPOSITION_TYPES: PropositionType[] = [
   'Projeto de Lei',
@@ -57,6 +70,7 @@ const ORIGINS: ProtocolOrigin[] = [
 
 interface DocumentProtocolManagerProps {
   protocols: DocumentProtocol[];
+  processes?: LegislativeProcess[];
   onAddProtocol: (protocol: DocumentProtocol) => void;
   onDeleteProtocol: (id: string) => void;
   onAutuarProtocol: (protocol: DocumentProtocol) => void;
@@ -68,20 +82,23 @@ interface DocumentProtocolManagerProps {
 
 export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = ({
   protocols,
+  processes = [],
   onAddProtocol,
   onDeleteProtocol,
   onAutuarProtocol,
+  councillors = [],
   chamberName,
   onOpenImporter,
   onClearFictitiousData
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('todos');
+  const [statusFilter, setStatusFilter] = useState<string>('recebido');
   const [originFilter, setOriginFilter] = useState<string>('todos');
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
   
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [selectedReceipt, setSelectedReceipt] = useState<DocumentProtocol | null>(null);
+  const [activePdfUrl, setActivePdfUrl] = useState<{ url: string; title: string } | null>(null);
 
   // New Protocol Form state
   const [newOrigin, setNewOrigin] = useState<ProtocolOrigin>('Poder Executivo');
@@ -91,6 +108,49 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
   const [newSummary, setNewSummary] = useState('');
   const [newContent, setNewContent] = useState('');
   const [newTargetDept, setNewTargetDept] = useState('Secretaria Geral');
+  const [newPdfUrl, setNewPdfUrl] = useState('');
+  const [newPdfName, setNewPdfName] = useState('');
+  const [newPdfSize, setNewPdfSize] = useState('');
+  const [pdfUploadTab, setPdfUploadTab] = useState<'upload' | 'url'>('upload');
+
+  const currentYear = new Date().getFullYear();
+
+  // Informações de sequenciamento regimental por tipo
+  const typeSeqInfo = React.useMemo(() => {
+    return getNextSequenceForType(newDocType, currentYear, processes, protocols);
+  }, [newDocType, currentYear, processes, protocols]);
+
+  const nextProtocolInfo = React.useMemo(() => {
+    return getNextProtocolNumber(currentYear, protocols);
+  }, [currentYear, protocols]);
+
+  // Abre modal e pré-carrega sugestão de número sequencial do tipo
+  const handleOpenNewModal = () => {
+    const seq = getNextSequenceForType(newDocType, currentYear, processes, protocols);
+    setNewDocNumber(`${seq.acronym} nº ${seq.formattedNext}`);
+    setIsNewModalOpen(true);
+  };
+
+  const handlePdfFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+        alert('Por favor, selecione um arquivo em formato PDF.');
+        return;
+      }
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+      setNewPdfName(file.name);
+      setNewPdfSize(`${sizeMb} MB`);
+
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        if (event.target?.result) {
+          setNewPdfUrl(event.target.result as string);
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+  };
 
   const handleCreateProtocol = (e: React.FormEvent) => {
     e.preventDefault();
@@ -98,23 +158,37 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
 
     const todayStr = new Date().toISOString().split('T')[0];
     const timeStr = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-    const count = protocols.length + 101;
-    const protocolNum = `PROT-${new Date().getFullYear()}/${String(count).padStart(5, '0')}`;
+
+    // Sequenciador Oficial
+    const cleanProject = extractCleanNumber(newDocNumber) || typeSeqInfo.nextNumber;
+    const formattedProjectNum = formatNumberWithDot(cleanProject) || String(cleanProject).padStart(3, '0');
+    const finalDocNumber = newDocNumber.trim() || `${typeSeqInfo.acronym} nº ${typeSeqInfo.formattedNext}`;
 
     const protocol: DocumentProtocol = {
       id: `prot_${Date.now()}`,
-      protocolNumber: protocolNum,
+      protocolNumber: nextProtocolInfo.formattedProtocol,
       date: todayStr,
       time: timeStr,
       originType: newOrigin,
       authorName: newAuthor,
-      documentType: newDocType,
-      documentNumber: newDocNumber || `${newDocType} S/N`,
+      documentType: typeSeqInfo.type as PropositionType,
+      acronym: typeSeqInfo.acronym,
+      documentNumber: finalDocNumber,
+      projectNumber: formattedProjectNum,
       summary: newSummary,
       content: newContent,
       targetDepartment: newTargetDept,
       status: 'recebido',
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      pdfUrl: newPdfUrl || undefined,
+      pdfTitle: newPdfName || (newPdfUrl ? `${newDocType} - Documento Anexo` : undefined),
+      attachments: newPdfUrl ? [
+        {
+          id: `att_${Date.now()}`,
+          title: newPdfName || 'Documento Oficial do Projeto (PDF)',
+          url: newPdfUrl
+        }
+      ] : undefined
     };
 
     onAddProtocol(protocol);
@@ -125,6 +199,9 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
     setNewDocNumber('');
     setNewSummary('');
     setNewContent('');
+    setNewPdfUrl('');
+    setNewPdfName('');
+    setNewPdfSize('');
 
     // Open receipt modal automatically for printing
     setSelectedReceipt(protocol);
@@ -137,7 +214,17 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
       p.summary.toLowerCase().includes(searchTerm.toLowerCase()) ||
       p.documentNumber.toLowerCase().includes(searchTerm.toLowerCase());
 
-    const matchesStatus = statusFilter === 'todos' || p.status === statusFilter;
+    const isAutuado = p.status === 'autuado' || Boolean(p.processId) || Boolean(p.processNumber);
+
+    let matchesStatus = true;
+    if (statusFilter === 'recebido') {
+      matchesStatus = !isAutuado && p.status !== 'autuado';
+    } else if (statusFilter === 'autuado') {
+      matchesStatus = isAutuado || p.status === 'autuado';
+    } else if (statusFilter !== 'todos') {
+      matchesStatus = p.status === statusFilter;
+    }
+
     const matchesOrigin = originFilter === 'todos' || p.originType === originFilter;
 
     return matchesSearch && matchesStatus && matchesOrigin;
@@ -168,7 +255,7 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
         </div>
 
         <button
-          onClick={() => setIsNewModalOpen(true)}
+          onClick={handleOpenNewModal}
           className="flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-lg transition-colors shadow-md shadow-blue-600/20 cursor-pointer shrink-0"
         >
           <Plus className="w-4 h-4" />
@@ -209,6 +296,24 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
         </div>
       </div>
 
+      {/* Informational Banner about Autuação */}
+      <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-amber-900 font-medium shadow-2xs">
+        <div className="flex items-center gap-2.5">
+          <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+          <span>
+            Exibindo por padrão <strong>somente matérias e documentos sem autuação</strong> (pendentes). Projetos e matérias autuados são gerenciados diretamente no <strong>Módulo de Processos & Tramitação</strong>.
+          </span>
+        </div>
+        {statusFilter === 'recebido' && (
+          <button
+            onClick={() => setStatusFilter('todos')}
+            className="text-amber-900 bg-amber-100 hover:bg-amber-200 px-3 py-1 rounded-lg text-[11px] font-extrabold uppercase transition-colors shrink-0 cursor-pointer"
+          >
+            Exibir Todos os Protocolos
+          </button>
+        )}
+      </div>
+
       {/* Filters & Search */}
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 flex flex-col md:flex-row items-center justify-between gap-4">
         {/* Search */}
@@ -231,11 +336,11 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
               onChange={(e) => setStatusFilter(e.target.value)}
               className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs sm:text-sm font-bold text-slate-800 focus:outline-none focus:border-blue-500"
             >
-              <option value="todos">Todos os Status</option>
-              <option value="recebido">Aguardando Autuação (Recebido)</option>
-              <option value="autuado">Autuado em Processo</option>
-              <option value="encaminhado">Encaminhado</option>
-              <option value="arquivado">Arquivado</option>
+              <option value="recebido">Somente Sem Autuação (Pendentes)</option>
+              <option value="autuado">Somente Autuados em Processo</option>
+              <option value="todos">Todos os Protocolos (Geral)</option>
+              <option value="encaminhado">Encaminhados</option>
+              <option value="arquivado">Arquivados</option>
             </select>
 
             <select
@@ -309,7 +414,7 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
                     {p.status === 'autuado' ? (
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 uppercase">
                         <CheckCircle2 className="w-4 h-4" />
-                        Autuado {p.processNumber ? `(${p.processNumber})` : ''}
+                        Autuado {p.processNumber ? `(${formatProcessNumberDisplay(p.processNumber, p)})` : ''}
                       </span>
                     ) : p.status === 'recebido' ? (
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300 uppercase">
@@ -328,8 +433,22 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
                     </span>
                   </div>
 
-                  {/* Origin & Department Badges */}
+                  {/* Origin & Department Badges & PDF Button */}
                   <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-600">
+                    {(p.pdfUrl || (p.attachments && p.attachments.length > 0)) && (
+                      <button
+                        type="button"
+                        onClick={() => setActivePdfUrl({
+                          url: p.pdfUrl || p.attachments?.[0]?.url || '',
+                          title: `${p.protocolNumber} - ${p.documentType} (Portal Itapuranga)`
+                        })}
+                        className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs rounded-lg flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+                        title="Clique para visualizar o PDF do documento"
+                      >
+                        <Paperclip className="w-3.5 h-3.5" />
+                        <span>Ver PDF</span>
+                      </button>
+                    )}
                     <span className="px-2.5 py-1 bg-slate-100 text-slate-700 border border-slate-200 rounded-md uppercase text-[11px] font-extrabold">
                       Origem: {p.originType}
                     </span>
@@ -371,6 +490,41 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
                     </div>
                   )}
                 </div>
+
+                {/* PDF Attachment from Portal */}
+                {(p.pdfUrl || (p.attachments && p.attachments.length > 0)) && (
+                  <div className="bg-rose-50/80 border border-rose-200 p-3 rounded-xl flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Paperclip className="w-5 h-5 text-rose-600 shrink-0" />
+                      <div className="min-w-0">
+                        <span className="text-xs font-extrabold text-rose-950 block">Anexo PDF do Portal de Transparência</span>
+                        <span className="text-xs text-rose-800 font-medium truncate block">{p.pdfTitle || p.attachments?.[0]?.title || 'Documento Oficial em PDF'}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setActivePdfUrl({
+                          url: p.pdfUrl || p.attachments?.[0]?.url || '',
+                          title: `${p.protocolNumber} - ${p.documentType} (Portal Itapuranga)`
+                        })}
+                        className="px-3.5 py-1.5 bg-rose-700 hover:bg-rose-800 text-white font-black text-xs rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                      >
+                        <Paperclip className="w-4 h-4" />
+                        <span>Visualizar PDF</span>
+                      </button>
+                      <a
+                        href={p.pdfUrl || p.attachments?.[0]?.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="p-1.5 bg-white text-rose-800 border border-rose-300 hover:bg-rose-100 font-bold text-xs rounded-lg flex items-center justify-center transition-colors"
+                        title="Baixar arquivo diretamente"
+                      >
+                        <Download className="w-4 h-4" />
+                      </a>
+                    </div>
+                  </div>
+                )}
 
                 {/* Bottom Action Toolbar */}
                 <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
@@ -483,7 +637,7 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
                         {p.status === 'autuado' ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 uppercase">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            Autuado ({p.processNumber})
+                            Autuado ({formatProcessNumberDisplay(p.processNumber, p)})
                           </span>
                         ) : p.status === 'recebido' ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200 uppercase">
@@ -584,13 +738,12 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
                   <label className="block text-slate-700 font-bold mb-1">
                     Autor / Requerente / Emissor <span className="text-red-500">*</span>
                   </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Ex: Gabinete do Prefeito, Vereador Beto Ribeiro, ACII"
+                  <AuthorCombobox
                     value={newAuthor}
-                    onChange={(e) => setNewAuthor(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                    onChange={setNewAuthor}
+                    councillors={councillors}
+                    required
+                    placeholder="Selecione na tabela de autores ou digite..."
                   />
                 </div>
               </div>
@@ -602,8 +755,13 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
                   </label>
                   <select
                     value={newDocType}
-                    onChange={(e) => setNewDocType(e.target.value as PropositionType)}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                    onChange={(e) => {
+                      const nextType = e.target.value as PropositionType;
+                      setNewDocType(nextType);
+                      const seq = getNextSequenceForType(nextType, currentYear, processes, protocols);
+                      setNewDocNumber(`${seq.acronym} nº ${seq.formattedNext}`);
+                    }}
+                    className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 font-semibold"
                   >
                     {PROPOSITION_TYPES.map((t) => (
                       <option key={t} value={t}>{t}</option>
@@ -620,8 +778,34 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
                     placeholder="Ex: Ofício nº 089/2026, PL nº 020/2026"
                     value={newDocNumber}
                     onChange={(e) => setNewDocNumber(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                    className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 font-medium font-mono"
                   />
+                </div>
+              </div>
+
+              {/* Informações do Sequenciador Regimental */}
+              <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5 font-bold text-blue-950">
+                    <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+                    <span>Sequência Individualizada por Espécie ({typeSeqInfo.acronym})</span>
+                  </div>
+                  <p className="text-slate-600 text-[11px]">
+                    Próximo número sugerido para <strong>{typeSeqInfo.type}</strong>: <span className="font-mono font-bold text-blue-800 bg-white px-1.5 py-0.5 rounded border border-blue-200">{typeSeqInfo.acronym} nº {typeSeqInfo.formattedNext}</span> (Último registrado: {typeSeqInfo.lastNumber || 'Nenhum'})
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setNewDocNumber(`${typeSeqInfo.acronym} nº ${typeSeqInfo.formattedNext}`)}
+                    className="px-2.5 py-1 bg-white hover:bg-blue-100 text-blue-700 border border-blue-300 font-bold rounded text-[11px] transition-colors cursor-pointer"
+                  >
+                    Usar Sugestão
+                  </button>
+                  <div className="text-right pl-2 border-l border-blue-200">
+                    <span className="text-[10px] uppercase font-bold text-slate-500 block">Protocolo Geral</span>
+                    <span className="font-mono font-black text-slate-900 text-[11px]">{nextProtocolInfo.formattedProtocol}</span>
+                  </div>
                 </div>
               </div>
 
@@ -635,7 +819,7 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
                   placeholder="Descreva resumidamente o objetivo ou assunto principal do documento protocolado..."
                   value={newSummary}
                   onChange={(e) => setNewSummary(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-lg p-3 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                  className="w-full bg-slate-50 border border-slate-300 rounded-lg p-3 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 font-medium"
                 />
               </div>
 
@@ -656,13 +840,122 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
                 <label className="block text-slate-700 font-bold mb-1">
                   Destino Inicial / Departamento Interno
                 </label>
-                <input
-                  type="text"
-                  placeholder="Ex: Mesa Diretora, Secretaria Geral, CCJR"
+                <DepartmentCombobox
                   value={newTargetDept}
-                  onChange={(e) => setNewTargetDept(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                  onChange={setNewTargetDept}
+                  placeholder="Selecione na tabela de departamentos ou digite..."
                 />
+              </div>
+
+              {/* Seção de Anexo PDF do Projeto / Documento */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <label className="block text-slate-800 font-black text-xs uppercase tracking-wider flex items-center gap-1.5">
+                    <Paperclip className="w-4 h-4 text-rose-600" />
+                    Anexar Arquivo PDF do Projeto / Documento (Opcional)
+                  </label>
+                  <div className="flex items-center gap-1 bg-slate-200/80 p-0.5 rounded-lg text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setPdfUploadTab('upload')}
+                      className={`px-2.5 py-1 rounded-md transition-all ${
+                        pdfUploadTab === 'upload' ? 'bg-white text-rose-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Carregar Arquivo PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPdfUploadTab('url')}
+                      className={`px-2.5 py-1 rounded-md transition-all ${
+                        pdfUploadTab === 'url' ? 'bg-white text-rose-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Link / URL Web
+                    </button>
+                  </div>
+                </div>
+
+                {pdfUploadTab === 'upload' ? (
+                  <div>
+                    {!newPdfUrl ? (
+                      <label className="border-2 border-dashed border-rose-200 hover:border-rose-400 bg-rose-50/40 hover:bg-rose-50 transition-all rounded-xl p-4 flex flex-col items-center justify-center cursor-pointer text-center group">
+                        <div className="w-10 h-10 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mb-2 group-hover:scale-110 transition-transform">
+                          <Upload className="w-5 h-5" />
+                        </div>
+                        <span className="text-xs font-black text-slate-800">Clique para selecionar o arquivo PDF no seu computador</span>
+                        <span className="text-[11px] text-slate-500 mt-0.5">O arquivo será chancelado e anexado permanentemente ao protocolo</span>
+                        <input
+                          type="file"
+                          accept=".pdf,application/pdf"
+                          onChange={handlePdfFileSelect}
+                          className="hidden"
+                        />
+                      </label>
+                    ) : (
+                      <div className="bg-white border border-rose-300 rounded-xl p-3 flex items-center justify-between gap-3 shadow-xs">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-9 h-9 rounded-lg bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                            <FileText className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <span className="text-xs font-black text-slate-900 truncate block">{newPdfName || 'Documento_Anexado.pdf'}</span>
+                            <span className="text-[10px] text-slate-500 font-mono">{newPdfSize || 'Formato PDF'} • Anexo pronto para chancelar</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setActivePdfUrl({ url: newPdfUrl, title: newPdfName || 'Anexo do Protocolo' })}
+                            className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Visualizar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewPdfUrl('');
+                              setNewPdfName('');
+                              setNewPdfSize('');
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                            title="Remover anexo PDF"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <input
+                      type="url"
+                      placeholder="Cole o Link / URL do arquivo PDF (Ex: https://portal.itapuranga.go.gov.br/doc.pdf)"
+                      value={newPdfUrl}
+                      onChange={(e) => {
+                        setNewPdfUrl(e.target.value);
+                        if (e.target.value && !newPdfName) {
+                          setNewPdfName('Documento em PDF (Link Externo)');
+                        }
+                      }}
+                      className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20 font-medium text-xs"
+                    />
+                    {newPdfUrl && (
+                      <div className="flex items-center justify-between text-xs text-rose-800 bg-rose-50 p-2 rounded-lg border border-rose-200">
+                        <span className="truncate font-medium">{newPdfUrl}</span>
+                        <button
+                          type="button"
+                          onClick={() => setActivePdfUrl({ url: newPdfUrl, title: 'Anexo por Link URL' })}
+                          className="text-xs font-black underline shrink-0 ml-2"
+                        >
+                          Testar Visualização
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-3">
@@ -774,6 +1067,31 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
                   </p>
                 </div>
 
+                {(selectedReceipt.pdfUrl || (selectedReceipt.attachments && selectedReceipt.attachments.length > 0)) && (
+                  <div className="bg-rose-50 border border-rose-200 p-3 rounded-lg col-span-2 flex items-center justify-between gap-2 print:hidden">
+                    <div className="flex items-center gap-2">
+                      <Paperclip className="w-4 h-4 text-rose-600 shrink-0" />
+                      <div>
+                        <span className="text-xs font-black text-rose-950 block">Anexo PDF do Portal de Transparência</span>
+                        <span className="text-[11px] text-rose-800 line-clamp-1">{selectedReceipt.pdfTitle || selectedReceipt.attachments?.[0]?.title || 'Documento Oficial em PDF'}</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActivePdfUrl({
+                          url: selectedReceipt.pdfUrl || selectedReceipt.attachments?.[0]?.url || '',
+                          title: `${selectedReceipt.protocolNumber} - ${selectedReceipt.documentType}`
+                        });
+                      }}
+                      className="px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white font-black text-xs rounded flex items-center gap-1.5 transition-colors shadow-2xs"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Visualizar PDF</span>
+                    </button>
+                  </div>
+                )}
+
                 <div className="bg-slate-50 p-3 rounded border border-slate-200 col-span-2 flex items-center justify-between">
                   <div>
                     <span className="text-[10px] text-slate-500 font-bold uppercase block">Destino Interno</span>
@@ -805,6 +1123,75 @@ export const DocumentProtocolManager: React.FC<DocumentProtocolManagerProps> = (
                   <p className="text-[9px] text-slate-500">Setor de Protocolo Geral</p>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PDF Viewer Modal */}
+      {activePdfUrl && (
+        <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-6 animate-in fade-in">
+          <div className="bg-white w-full max-w-5xl h-[88vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-slate-200">
+            <div className="bg-slate-950 text-white px-6 py-4 flex items-center justify-between shadow-md">
+              <div className="flex items-center gap-3 min-w-0">
+                <FileText className="w-6 h-6 text-rose-400 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="font-extrabold text-sm sm:text-base truncate">{activePdfUrl.title}</h3>
+                  <p className="text-xs text-rose-300 font-medium">Anexo Oficial do Portal de Transparência de Itapuranga</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={activePdfUrl.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-1.5 bg-rose-700 hover:bg-rose-800 text-white text-xs font-extrabold rounded-lg flex items-center gap-1.5 transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Baixar PDF</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setActivePdfUrl(null)}
+                  className="p-2 text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-100 relative overflow-y-auto p-4 flex items-center justify-center">
+              {activePdfUrl.url ? (
+                <iframe
+                  src={activePdfUrl.url}
+                  className="w-full h-full border-0 bg-white shadow-inner"
+                  title={activePdfUrl.title}
+                />
+              ) : (
+                <div className="bg-white w-full max-w-3xl p-8 rounded-xl shadow-lg border border-slate-300 my-auto text-slate-800 space-y-6">
+                  <div className="text-center border-b-2 border-slate-900 pb-4">
+                    <ItapurangaLogo className="w-16 h-16 mx-auto mb-2 text-rose-700" />
+                    <h2 className="text-lg font-black uppercase text-slate-900">ESTADO DE GOIÁS</h2>
+                    <h3 className="text-base font-extrabold uppercase text-slate-800">CÂMARA MUNICIPAL DE ITAPURANGA</h3>
+                    <p className="text-xs text-slate-500 font-mono">Palácio Legislativo Mário de Castro - Protocolo Geral de Documentos</p>
+                  </div>
+                  <div className="bg-rose-50 border border-rose-200 p-4 rounded-lg flex items-center gap-3">
+                    <Paperclip className="w-8 h-8 text-rose-600 shrink-0" />
+                    <div>
+                      <h4 className="font-extrabold text-sm text-rose-950">{activePdfUrl.title}</h4>
+                      <p className="text-xs text-rose-800">Documento de Protocolo Oficial registrado e armazenado digitalmente.</p>
+                    </div>
+                  </div>
+                  <div className="text-center pt-4 border-t border-slate-200">
+                    <button
+                      onClick={() => window.print()}
+                      className="px-6 py-2.5 bg-rose-700 hover:bg-rose-800 text-white font-extrabold text-xs rounded-lg inline-flex items-center gap-2 shadow-md transition-colors"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>Imprimir Folha do Documento</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
